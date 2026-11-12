@@ -9,6 +9,7 @@ struct FinderWindow: View {
 	@State private var sidebarCollapsed = false
 	@State private var sidebarWidth = RiftSidebarMath.defaultWidth
 	@State private var showsNavigator = false
+	@State private var showsCommandBar = false
 	@State private var showsGoToFolder = false
 	@State private var goToPath = ""
 	@Environment(\.openWindow) private var openWindow
@@ -21,7 +22,7 @@ struct FinderWindow: View {
 			// A new window starts with a browser and the inspector beside it.
 			let browser = layout.firstPaneID
 			first.layout = layout.splitting(
-				browser, with: Library.shared.makeInspector(), edge: .right, position: 0.72)
+				browser, with: Library.shared.makePane(.inspector), edge: .right, position: 0.72)
 			first.focused = browser
 		}
 		_tabs = State(initialValue: [first])
@@ -46,6 +47,9 @@ struct FinderWindow: View {
 				RiftSidebarAccessory(symbolName: "info.circle", label: "Show or Hide Inspector") {
 					actions.toggleInspector()
 				},
+				RiftSidebarAccessory(symbolName: "tray.full", label: "Show or Hide Shelf") {
+					actions.toggleShelf()
+				},
 			],
 			footerAccessories: [
 				RiftSidebarAccessory(symbolName: "folder.badge.plus", label: "New Folder") {
@@ -55,8 +59,8 @@ struct FinderWindow: View {
 					browser.pendingSelection = [made]
 					browser.renaming = made
 				},
-				RiftSidebarAccessory(symbolName: "magnifyingglass", label: "Go to Pane…") {
-					showsNavigator = true
+				RiftSidebarAccessory(symbolName: "command", label: "Command Bar (⌘K)") {
+					showsCommandBar = true
 				},
 			],
 			toggleShortcut: "⌥⌘S",
@@ -87,6 +91,18 @@ struct FinderWindow: View {
 		.focusedSceneValue(\.windowActions, actions)
 		.overlay(alignment: .top) {
 			if showsNavigator { navigator.padding(.top, 60) }
+			if showsCommandBar {
+				ZStack(alignment: .top) {
+					// A click anywhere else puts the command bar away.
+					Color.black.opacity(0.001).contentShape(Rectangle())
+						.onTapGesture { showsCommandBar = false }
+					CommandBar(
+						commands: commandList, openFolder: { openFolder($0, inNewTab: false) },
+						onClose: { showsCommandBar = false }
+					)
+					.padding(.top, 80)
+				}
+			}
 		}
 		.sheet(isPresented: $showsGoToFolder) { goToFolderSheet }
 		// A tab whose last pane closed or moved away closes too, and the window with the last tab.
@@ -106,7 +122,8 @@ struct FinderWindow: View {
 				tabs.map { tab in
 					RiftTab(
 						id: tab.id, title: tab.title,
-						symbolName: tab.browser == nil ? "info.circle" : "folder")
+						symbolName: tab.browser == nil
+							? (tab.panes.first.map(library.symbol(of:)) ?? "square") : "folder")
 				}
 			},
 			set: { new in
@@ -222,10 +239,42 @@ struct FinderWindow: View {
 			_ = tab.controller.close(inspector)
 		} else {
 			_ = tab.controller.view?.splitAll(
-				edge: .right, newPane: library.makeInspector(), position: 0.72)
+				edge: .right, newPane: library.makePane(.inspector), position: 0.72)
 			// The keyboard stays with the browser.
 			if let browser = tab.browser { tab.controller.view?.focus(browser) }
 		}
+	}
+
+	/// Shows the shelf floating over the tab, or puts it away.
+	private func toggleShelf() {
+		guard let index = selectedIndex else { return }
+		if let shelf = tabs[index].pane(.shelf) {
+			_ = tabs[index].controller.close(shelf)
+		} else {
+			tabs[index].floating.append(
+				RiftFloatingLayer(
+					bounds: CGRect(x: 0.6, y: 0.5, width: 0.36, height: 0.44),
+					layout: .pane(library.makePane(.shelf))))
+		}
+	}
+
+	/// Opens a folder in a floating pane over the layout: a look inside without leaving. It can
+	/// be docked into the layout from its menu, or closed.
+	private func peek(_ url: URL) {
+		guard let index = selectedIndex else { return }
+		let pane = library.makeBrowser(at: url)
+		let step = CGFloat(tabs[index].floating.count % 5) * 0.03
+		tabs[index].floating.append(
+			RiftFloatingLayer(
+				bounds: CGRect(x: 0.18 + step, y: 0.12 + step, width: 0.5, height: 0.62),
+				layout: .pane(pane)))
+		tabs[index].focused = pane
+	}
+
+	/// Opens a folder in a new pane to the right of `pane`: a trail of panes, one per level.
+	private func openBeside(_ pane: String, _ url: URL) {
+		guard let tab = current else { return }
+		_ = tab.controller.split(pane, edge: .right, newPane: library.makeBrowser(at: url))
 	}
 
 	private func showInspector() {
@@ -241,7 +290,7 @@ struct FinderWindow: View {
 				.init(id: $0.id, title: $0.title, layout: $0.layout, floating: $0.floating)
 			},
 			current: current?.focused, title: { Library.shared.title(of: $0) },
-			symbol: { Library.shared.isBrowser($0) ? "folder" : "info.circle" },
+			symbol: { Library.shared.symbol(of: $0) },
 			onPick: { tabID, pane in
 				if let id = tabID.base as? Int, let index = tabs.firstIndex(where: { $0.id == id })
 				{
@@ -304,7 +353,95 @@ struct FinderWindow: View {
 	private var windowCommands: WindowCommands {
 		WindowCommands(
 			openInNewTab: { newTab(at: $0) }, openInSplit: { openInSplit($0) },
-			showInspector: { showInspector() })
+			showInspector: { showInspector() }, peek: { peek($0) },
+			openBeside: { openBeside($0, $1) })
+	}
+
+	/// Everything the command bar offers: commands first, then places and the folders in view.
+	private var commandList: [Command] {
+		let actions = actions
+		let browser = currentBrowser
+		var list: [Command] = [
+			Command(title: "Split Right", symbol: "rectangle.split.2x1") { actions.split(.right) },
+			Command(title: "Split Down", symbol: "rectangle.split.1x2") { actions.split(.bottom) },
+			Command(title: "New Tab", symbol: "plus.rectangle.on.rectangle") { actions.newTab() },
+			Command(title: "Show or Hide Shelf", symbol: "tray.full") { actions.toggleShelf() },
+			Command(title: "Show or Hide Inspector", symbol: "info.circle") {
+				actions.toggleInspector()
+			},
+			Command(title: "Go to Pane…", symbol: "rectangle.3.group") { showsNavigator = true },
+			Command(title: "Zoom Pane", symbol: "arrow.up.left.and.arrow.down.right") {
+				actions.zoom()
+			},
+			Command(title: "Float or Dock Pane", symbol: "macwindow.on.rectangle") {
+				actions.toggleFloating()
+			},
+			Command(title: "Balance Panes", symbol: "rectangle.split.3x1") { actions.balance() },
+			Command(
+				title: library.opensFoldersBeside
+					? "Open Folders in Place" : "Open Folders Beside (Trail)",
+				symbol: "arrow.right.to.line"
+			) {
+				library.opensFoldersBeside.toggle()
+			},
+			Command(
+				title: library.showsHiddenFiles ? "Hide Hidden Files" : "Show Hidden Files",
+				symbol: "eye"
+			) {
+				library.showsHiddenFiles.toggle()
+			},
+			Command(title: library.isCompact ? "Comfortable Panes" : "Compact Panes", symbol: "square")
+			{
+				library.isCompact.toggle()
+			},
+		]
+		if let browser {
+			list += BrowserViewMode.allCases.map { mode in
+				Command(title: "Show as \(mode.title)", symbol: mode.symbol) {
+					browser.viewMode = mode
+				}
+			}
+			list.append(
+				Command(title: "New Folder", symbol: "folder.badge.plus") {
+					guard let made = library.newFolder(in: browser.folder) else { return }
+					browser.pendingSelection = [made]
+					browser.renaming = made
+				})
+			if browser.canGoUp {
+				let parent = browser.folder.deletingLastPathComponent()
+				list.append(
+					Command(
+						title: "Enclosing Folder", detail: parent.path, symbol: "arrow.turn.left.up"
+					) {
+						browser.goUp()
+					})
+			}
+		}
+		list += FilesThemes.all.map { theme in
+			Command(title: "Theme: \(theme.name)", symbol: "paintpalette") {
+				library.themeID = theme.id
+			}
+		}
+		let places = library.favouritePlaces + library.locations + library.recentPlaces
+		list += places.map { place in
+			Command(title: place.name, detail: place.url.path, symbol: place.symbol) {
+				openFolder(place.url, inNewTab: false)
+			}
+		}
+		// The folders in view, to go one level down by name.
+		if let browser {
+			list += browser.items.filter(\.isFolder).map { item in
+				Command(title: item.name, detail: item.url.path, symbol: "folder") {
+					browser.open(item.url)
+				}
+			}
+			list += browser.items.filter(\.isFolder).map { item in
+				Command(title: "Peek into \(item.name)", detail: item.url.path, symbol: "eye") {
+					peek(item.url)
+				}
+			}
+		}
+		return list
 	}
 
 	/// A single (non-automatic) theme sets the window's appearance to match it.
@@ -333,6 +470,8 @@ struct FinderWindow: View {
 			swap: { _ = controller?.swap(toward: $0) },
 			toggleSidebar: { sidebarCollapsed.toggle() },
 			toggleInspector: { toggleInspector() },
+			toggleShelf: { toggleShelf() },
+			showCommandBar: { showsCommandBar = true },
 			showNavigator: { showsNavigator = true },
 			newTab: { newTab(at: browser?.folder ?? Library.start) },
 			closeTab: { if let selection { closeTab(selection) } },
@@ -357,7 +496,7 @@ private struct DragCard: View {
 	var body: some View {
 		let library = Library.shared
 		HStack(spacing: 8) {
-			Image(systemName: library.isBrowser(pane) ? "folder" : "info.circle")
+			Image(systemName: library.symbol(of: pane))
 			Text(library.title(of: pane)).fontWeight(.medium).lineLimit(1)
 		}
 		.font(.system(size: 13))

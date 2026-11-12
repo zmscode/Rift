@@ -14,6 +14,8 @@ struct WindowActions {
 	var swap: (RiftDirection) -> Void
 	var toggleSidebar: () -> Void
 	var toggleInspector: () -> Void
+	var toggleShelf: () -> Void
+	var showCommandBar: () -> Void
 	var showNavigator: () -> Void
 	var newTab: () -> Void
 	var closeTab: () -> Void
@@ -120,6 +122,7 @@ struct RiftFilesApp: App {
 			CommandGroup(before: .sidebar) {
 				Button("as Icons") { browser?.viewMode = .icons }.keyboardShortcut("1")
 				Button("as List") { browser?.viewMode = .list }.keyboardShortcut("2")
+				Button("as Map") { browser?.viewMode = .map }.keyboardShortcut("3")
 				Menu("Sort By") {
 					ForEach(BrowserSort.allCases, id: \.self) { sort in
 						Button(sort.rawValue) { browser?.sort = sort }
@@ -130,6 +133,11 @@ struct RiftFilesApp: App {
 				}
 				.keyboardShortcut(".", modifiers: [.command, .shift])
 				Divider()
+				Button("Show or Hide Shelf") { actions?.toggleShelf() }
+					.keyboardShortcut("s", modifiers: [.command, .shift])
+				Button(library.opensFoldersBeside ? "Open Folders in Place" : "Open Folders Beside") {
+					library.opensFoldersBeside.toggle()
+				}
 				Button("Show or Hide Sidebar") { actions?.toggleSidebar() }
 					.keyboardShortcut("s", modifiers: [.command, .option])
 				Button(library.tabsInSidebar ? "Show Tabs Across the Top" : "Show Tabs in the Sidebar")
@@ -157,6 +165,7 @@ struct RiftFilesApp: App {
 					Button(place.name) { actions?.openFolder(place.url, false) }
 				}
 				Divider()
+				Button("Command Bar…") { actions?.showCommandBar() }.keyboardShortcut("k")
 				Button("Go to Folder…") { actions?.goToFolder() }
 					.keyboardShortcut("g", modifiers: [.command, .shift])
 				Button("Go to Pane…") { actions?.showNavigator() }.keyboardShortcut("p")

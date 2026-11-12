@@ -7,6 +7,10 @@ struct WindowCommands {
 	var openInNewTab: @MainActor (URL) -> Void = { _ in }
 	var openInSplit: @MainActor (URL) -> Void = { _ in }
 	var showInspector: @MainActor () -> Void = {}
+	/// Opens a folder in a floating pane over the layout.
+	var peek: @MainActor (URL) -> Void = { _ in }
+	/// Opens a folder in a new pane beside this one.
+	var openBeside: @MainActor (_ pane: String, URL) -> Void = { _, _ in }
 }
 
 private struct WindowCommandsKey: EnvironmentKey {
@@ -44,7 +48,11 @@ struct BrowserView: View {
 	var body: some View {
 		VStack(spacing: 0) {
 			Group {
-				if state.viewMode == .icons { icons } else { list }
+				switch state.viewMode {
+				case .icons: icons
+				case .list: list
+				case .map: MapView(state: state, open: { open($0) }, menu: { menu(for: $0) })
+				}
 			}
 			.overlay { emptyState }
 			StatusBar(state: state, notice: shownNotice, filterFocused: $filterFocused)
@@ -60,6 +68,9 @@ struct BrowserView: View {
 				FileItem.contents(of: folder, showsHidden: showsHidden)
 			}.value
 			state.listed(loaded, for: folder)
+		}
+		.task(id: MeasureKey(folder: state.folder, items: state.items.map(\.url), isOn: state.viewMode == .map)) {
+			await measure()
 		}
 		.onChange(of: state.selection) { _, _ in
 			library.activeBrowser[tab] = state.pane
@@ -93,6 +104,32 @@ struct BrowserView: View {
 			Button("Cancel", role: .cancel) {}
 		} message: { url in
 			Text("Enter a new name for “\(url.lastPathComponent)”.")
+		}
+	}
+
+	/// What decides when the map measures again.
+	private struct MeasureKey: Hashable {
+		let folder: URL
+		let items: [URL]
+		let isOn: Bool
+	}
+
+	/// Measures every item for the map, biggest-looking first, filling the map in as it goes.
+	private func measure() async {
+		guard state.viewMode == .map else { return }
+		let present = Set(state.items.map(\.url))
+		state.sizes = state.sizes.filter { present.contains($0.key) }
+		state.isMeasuring = true
+		defer { state.isMeasuring = false }
+		// Files are known at once; folders are walked one by one.
+		for item in state.items where !item.isFolder && state.sizes[item.url] == nil {
+			state.sizes[item.url] = item.size ?? 0
+		}
+		for item in state.items where state.sizes[item.url] == nil {
+			let url = item.url
+			let size = await Task.detached(priority: .utility) { DiskUsage.size(of: url) }.value
+			if Task.isCancelled { return }
+			state.sizes[url] = size
 		}
 	}
 
@@ -152,7 +189,13 @@ struct BrowserView: View {
 			},
 			onKeyDown: { event in
 				guard event.keyCode == 49, !state.selection.isEmpty else { return false }  // Space
-				QuickLook.shared.toggle(state.orderedSelection)
+				// Space peeks into a folder, and looks at anything else.
+				let chosen = state.orderedSelection
+				if chosen.count == 1, state.item(chosen[0])?.isFolder == true {
+					commands.peek(chosen[0])
+				} else {
+					QuickLook.shared.toggle(chosen)
+				}
 				return true
 			},
 			menu: { menu(for: $0) }
@@ -222,7 +265,13 @@ struct BrowserView: View {
 		var openedFolder = false
 		for url in urls {
 			if state.item(url)?.isFolder == true {
-				if !openedFolder { state.open(url) }
+				if !openedFolder {
+					if library.opensFoldersBeside {
+						commands.openBeside(state.pane, url)
+					} else {
+						state.open(url)
+					}
+				}
 				openedFolder = true
 			} else {
 				NSWorkspace.shared.open(url)
@@ -233,7 +282,7 @@ struct BrowserView: View {
 	/// The menu for a right-click on these items, or on empty space.
 	private func menu(for urls: Set<URL>) -> [RiftMenuItem] {
 		let folder = state.folder
-		let order = state.viewMode == .icons ? state.arranged : listItems.map(\.url)
+		let order = state.viewMode == .list ? listItems.map(\.url) : state.arranged
 		let chosen = order.filter(urls.contains)
 		guard let first = chosen.first else {
 			return [
@@ -266,12 +315,14 @@ struct BrowserView: View {
 		if isFolder {
 			entries += [
 				RiftMenuItem("Open in New Tab") { commands.openInNewTab(first) },
-				RiftMenuItem("Open in Split") { commands.openInSplit(first) },
+				RiftMenuItem("Open Beside") { commands.openBeside(state.pane, first) },
+				RiftMenuItem("Peek") { commands.peek(first) },
 			]
 		}
 		entries += [
 			RiftMenuItem("Quick Look") { QuickLook.shared.toggle(chosen) },
 			RiftMenuItem("Get Info") { commands.showInspector() },
+			RiftMenuItem("Put on the Shelf") { library.addToShelf(chosen) },
 			.separator,
 			RiftMenuItem("Rename…", isEnabled: chosen.count == 1) { state.renaming = first },
 			RiftMenuItem("Duplicate") { state.pendingSelection = Set(library.duplicate(chosen)) },

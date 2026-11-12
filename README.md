@@ -143,13 +143,22 @@ swift test
 swift run RiftDemo
 ```
 
-The demo is **Rift Files**, a Finder-style file manager built on `RiftSidebarSplitView`, the tab views, `RiftLayoutView` and `RiftGrid`. Give it a folder to start in: `swift run RiftDemo ~/Projects`.
+The demo is **Rift Files**, a workbench for files built on `RiftSidebarSplitView`, the tab views, `RiftLayoutView`, floating panes and `RiftGrid`. Give it a folder to start in: `swift run RiftDemo ~/Projects`.
 
-- **Browsers:** each pane shows a folder as icons or a list, with back, forward and enclosing-folder buttons, a filter, sorting, a path bar and a count. Split a browser to put two folders side by side.
+What it does that a file browser usually doesn't:
+
+- **Map:** a third way to see a folder, beside icons and a list. Every item is a tile sized by the room it takes on disk, folders included, so what is big is plain to see. It fills in as folders are measured.
+- **Shelf:** a floating pane that holds files while you go somewhere else. Drag items onto it from any folder, then drag them out again or send them all to the folder you are in. Nothing moves on disk until then.
+- **Peek:** press Space on a folder and it opens in a floating pane over the layout, so you can look inside (or drop files in) without leaving where you are. Dock it into the layout to keep it.
+- **Command bar (⌘K):** type a few letters to go to a favourite, a folder in view or a typed path, peek into a folder, switch lens or theme, or run any pane command.
+- **Trail:** with Open Folders Beside on, opening a folder puts it in a new pane beside its parent, and the panes share the width evenly.
+
+And the usual:
+
 - **Files:** drag icons to rearrange them, onto a folder to move them into it, or into another browser to move them to its folder (hold Option to copy). New Folder, Rename, Duplicate, Copy and Paste, and Move to Trash are in the menus, and Undo takes each of them back.
-- **Inspector:** a pane with a Quick Look preview and details of the selection. Space or ⌘Y opens the Quick Look panel.
-- **Sidebar:** favourites (add any folder from its menu), volumes and recent folders. ⌘-click a place to open it in a new tab.
-- **Tabs:** each holds its own layout. They sit in the sidebar by default; the View menu moves them across the top, switches to compact panes, and picks a theme.
+- **Browsers:** back, forward and enclosing-folder buttons, a filter, sorting, a path bar and a count. Split a browser to put two folders side by side.
+- **Inspector:** a pane with a Quick Look preview and details of the selection. Space or ⌘Y opens the Quick Look panel for files.
+- **Sidebar and tabs:** favourites (add any folder from its menu), volumes and recent folders. Each tab holds its own layout; the View menu moves tabs across the top, switches to compact panes, and picks a theme.
 - **Themes:** it also lists any JSON theme files in `Sources/RiftDemo/Themes`. Only `0x96f.json` is in the repository; other files there are ignored by git.
 
 It works on your real files. It never replaces an existing item: a move or rename onto a taken name is refused, copies get a new name, and deleting means moving to the Trash.
@@ -165,10 +174,12 @@ It works on your real files. It never replaces an existing item: a move or renam
 | ⌘C / ⌘V / ⌥⌘V | Copy / paste / move item here       |
 | ⌘⌫            | Move to Trash                       |
 | ⌘Z            | Undo the last file operation        |
-| Space / ⌘Y    | Quick Look                          |
+| Space / ⌘Y    | Peek into a folder, or Quick Look   |
 | ⌥⌘I           | Show or hide the inspector          |
 | ⌘F            | Filter                              |
-| ⌘1 / ⌘2       | As icons / as list                  |
+| ⌘1 / ⌘2 / ⌘3  | As icons / list / map               |
+| ⌘K            | Command bar                         |
+| ⇧⌘S           | Show or hide the shelf              |
 | ⇧⌘.           | Show or hide hidden files           |
 | ⌘[ / ⌘] / ⌘↑  | Back / forward / enclosing folder   |
 | ⇧⌘G / ⌘P      | Go to folder / go to pane           |

@@ -23,6 +23,8 @@ enum FileOperation {
 extension Library {
 	private func changed(_ text: String) {
 		contentsRevision += 1
+		// What is no longer where the shelf remembers it comes off the shelf.
+		shelf.removeAll { !FileManager.default.fileExists(atPath: $0.path) }
 		notice = Notice(text: text, isError: false)
 	}
 

@@ -12,7 +12,8 @@ struct PaneView: View {
 	@Environment(\.colorScheme) private var colorScheme
 
 	private var library: Library { Library.shared }
-	private var isBrowser: Bool { library.isBrowser(pane.paneID) }
+	private var kind: PaneKind { library.kind(of: pane.paneID) }
+	private var isBrowser: Bool { kind == .browser }
 
 	var body: some View {
 		VStack(spacing: 0) {
@@ -25,8 +26,8 @@ struct PaneView: View {
 					BrowserControls(state: library.browser(pane.paneID))
 				} else {
 					Spacer(minLength: 0)
-					Image(systemName: "info.circle").foregroundStyle(.secondary)
-					Text("Inspector").fontWeight(.semibold)
+					Image(systemName: library.symbol(of: pane.paneID)).foregroundStyle(.secondary)
+					Text(library.title(of: pane.paneID)).fontWeight(.semibold)
 					Spacer(minLength: 0)
 				}
 			}
@@ -38,6 +39,8 @@ struct PaneView: View {
 			Group {
 				if isBrowser {
 					BrowserView(state: library.browser(pane.paneID), tab: tab)
+				} else if kind == .shelf {
+					ShelfView(tab: tab)
 				} else {
 					InspectorView(tab: tab)
 				}
@@ -148,11 +151,16 @@ private struct BrowserControls: View {
 			.fixedSize()
 			.opacity(0.85)
 			.help("View Options")
-			ToolButton(
-				symbol: state.viewMode == .icons ? "list.bullet" : "square.grid.2x2",
-				help: state.viewMode == .icons ? "Show as List (⌘2)" : "Show as Icons (⌘1)"
-			) {
-				state.viewMode = state.viewMode == .icons ? .list : .icons
+			// The lenses: icons, a list, or a map of what takes the room.
+			HStack(spacing: 0) {
+				ForEach(BrowserViewMode.allCases, id: \.self) { mode in
+					ToolButton(
+						symbol: mode.symbol, help: "Show as \(mode.title)",
+						isOn: state.viewMode == mode
+					) {
+						state.viewMode = mode
+					}
+				}
 			}
 		}
 	}

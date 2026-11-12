@@ -2,6 +2,11 @@ import AppKit
 import Foundation
 import Rift
 
+/// What a pane holds.
+enum PaneKind: String {
+	case browser, inspector, shelf
+}
+
 /// A place in the sidebar.
 struct Place: Identifiable, Hashable {
 	let name: String
@@ -40,7 +45,11 @@ final class Library {
 	/// Each tab's browser that was last used: what the inspector shows the selection of.
 	var activeBrowser: [Int: String] = [:]
 
-	func isBrowser(_ pane: String) -> Bool { pane.hasPrefix("browser-") }
+	func kind(of pane: String) -> PaneKind {
+		pane.hasPrefix("browser-") ? .browser : pane.hasPrefix("shelf-") ? .shelf : .inspector
+	}
+
+	func isBrowser(_ pane: String) -> Bool { kind(of: pane) == .browser }
 
 	func makeBrowser(at folder: URL) -> String {
 		paneCounter += 1
@@ -49,9 +58,9 @@ final class Library {
 		return pane
 	}
 
-	func makeInspector() -> String {
+	func makePane(_ kind: PaneKind) -> String {
 		paneCounter += 1
-		return "inspector-\(paneCounter)"
+		return "\(kind.rawValue)-\(paneCounter)"
 	}
 
 	func browser(_ pane: String) -> BrowserState {
@@ -61,9 +70,31 @@ final class Library {
 		return state
 	}
 
-	/// A pane's title: its folder's name, or "Inspector".
+	/// A pane's title: its folder's name, "Inspector" or "Shelf".
 	func title(of pane: String) -> String {
-		isBrowser(pane) ? browser(pane).folder.displayName : "Inspector"
+		switch kind(of: pane) {
+		case .browser: return browser(pane).folder.displayName
+		case .inspector: return "Inspector"
+		case .shelf: return "Shelf"
+		}
+	}
+
+	func symbol(of pane: String) -> String {
+		switch kind(of: pane) {
+		case .browser: return "folder"
+		case .inspector: return "info.circle"
+		case .shelf: return "tray.full"
+		}
+	}
+
+	// MARK: Shelf
+
+	/// Items set aside on the shelf: a holding place that follows you from folder to folder.
+	/// Nothing moves on disk until they are dropped somewhere.
+	var shelf: [URL] = []
+
+	func addToShelf(_ urls: [URL]) {
+		shelf += urls.filter { !shelf.contains($0) }
 	}
 
 	// MARK: Settings
@@ -81,6 +112,10 @@ final class Library {
 	var showsHiddenFiles: Bool = UserDefaults.standard.bool(forKey: "showsHiddenFiles") {
 		didSet { UserDefaults.standard.set(showsHiddenFiles, forKey: "showsHiddenFiles") }
 	}
+	/// Opening a folder opens it in a new pane beside its parent, leaving a trail of panes.
+	var opensFoldersBeside: Bool = UserDefaults.standard.bool(forKey: "opensFoldersBeside") {
+		didSet { UserDefaults.standard.set(opensFoldersBeside, forKey: "opensFoldersBeside") }
+	}
 	var foldersFirst: Bool = UserDefaults.standard.object(forKey: "foldersFirst") as? Bool ?? true {
 		didSet { UserDefaults.standard.set(foldersFirst, forKey: "foldersFirst") }
 	}
@@ -97,6 +132,8 @@ final class Library {
 		configuration.windowStyle = .headless
 		configuration.theme = theme
 		configuration.titlebarMetrics = .sidebar(density)
+		// A trail of panes stays evenly shared out as it grows.
+		configuration.autoBalance = opensFoldersBeside
 		return configuration
 	}
 

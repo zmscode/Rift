@@ -38,10 +38,15 @@ struct Tab: Identifiable, @MainActor Equatable {
 		return panes.first(where: library.isBrowser)
 	}
 
-	var inspector: String? { panes.first { !Library.shared.isBrowser($0) } }
+	func pane(_ kind: PaneKind) -> String? {
+		panes.first { Library.shared.kind(of: $0) == kind }
+	}
+
+	var inspector: String? { pane(.inspector) }
 
 	var title: String {
-		customTitle ?? browser.map(Library.shared.title(of:)) ?? "Inspector"
+		customTitle ?? browser.map(Library.shared.title(of:))
+			?? panes.first.map(Library.shared.title(of:)) ?? "Empty"
 	}
 
 	var isEmpty: Bool { layout == nil && floating.isEmpty }

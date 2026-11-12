@@ -1,8 +1,20 @@
 import Foundation
 
 /// How a browser shows its folder.
-enum BrowserViewMode: String, Sendable {
+enum BrowserViewMode: String, Sendable, CaseIterable {
 	case icons, list
+	/// Every item as a tile sized by how much room it takes on disk.
+	case map
+
+	var symbol: String {
+		switch self {
+		case .icons: return "square.grid.2x2"
+		case .list: return "list.bullet"
+		case .map: return "rectangle.split.2x2.fill"
+		}
+	}
+
+	var title: String { rawValue.capitalized }
 }
 
 enum BrowserIconSize: Int, CaseIterable, Sendable {
@@ -41,6 +53,10 @@ final class BrowserState {
 	/// The folder's entries as last listed, unsorted.
 	var items: [FileItem] = []
 	var isUnreadable = false
+	/// How much room each item takes on disk (folders with everything in them), as far as the
+	/// map has measured.
+	var sizes: [URL: Int64] = [:]
+	var isMeasuring = false
 	var selection: Set<URL> = []
 	/// The item whose name is being edited.
 	var renaming: URL?
