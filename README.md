@@ -125,11 +125,11 @@ Changes you make in code (`setLayout`, `focusedPane =`) don't fire the callbacks
 
 ## Project
 
-| Target     | Contents                                                              |
-| ---------- | --------------------------------------------------------------------- |
-| `RiftCore` | The layout tree and all the maths. Pure Swift and unit-tested.        |
-| `Rift`     | The AppKit views and their SwiftUI wrappers. Re-exports `RiftCore`.   |
-| `RiftDemo` | Rift Files, a Finder-style browser that uses every feature.           |
+| Target     | Contents                                                            |
+| ---------- | ------------------------------------------------------------------- |
+| `RiftCore` | The layout tree and all the maths. Pure Swift and unit-tested.      |
+| `Rift`     | The AppKit views and their SwiftUI wrappers. Re-exports `RiftCore`. |
+| `RiftDemo` | Rift Files, a Finder-style browser that uses every feature.         |
 
 Sources are grouped by feature: `Layout`, `Floating`, `Sidebar`, `Tabs`, `Grid`, `Window`, `Appearance`, `SwiftUI` and `Support` in `Rift`, with matching folders in `RiftCore`.
 
@@ -143,27 +143,37 @@ swift test
 swift run RiftDemo
 ```
 
-The demo is **Rift Files**, a small file browser. It only reads: it lists folders, previews files, and opens a file in its own app on a double-click.
+The demo is **Rift Files**, a Finder-style file manager built on `RiftSidebarSplitView`, the tab views, `RiftLayoutView` and `RiftGrid`. Give it a folder to start in: `swift run RiftDemo ~/Projects`.
 
-- **Sidebar:** places, the tabs, the panes in the current tab with a minimap, buttons to add panes, and View Options for every setting (theme, look, motion, focus, layout, panes, tabs, sidebar).
-- **Tabs:** each holds its own layout. They sit in the sidebar by default; View Options › Tabs moves them to a bar across the top.
-- **Panes:** a browser (icons in a `RiftGrid`, or a table), Quick Look preview, info about the selection and the pane's live presentation, folder sizes, and an activity log.
+- **Browsers:** each pane shows a folder as icons or a list, with back, forward and enclosing-folder buttons, a filter, sorting, a path bar and a count. Split a browser to put two folders side by side.
+- **Files:** drag icons to rearrange them, onto a folder to move them into it, or into another browser to move them to its folder (hold Option to copy). New Folder, Rename, Duplicate, Copy and Paste, and Move to Trash are in the menus, and Undo takes each of them back.
+- **Inspector:** a pane with a Quick Look preview and details of the selection. Space or ⌘Y opens the Quick Look panel.
+- **Sidebar:** favourites (add any folder from its menu), volumes and recent folders. ⌘-click a place to open it in a new tab.
+- **Tabs:** each holds its own layout. They sit in the sidebar by default; the View menu moves them across the top, switches to compact panes, and picks a theme.
 - **Themes:** it also lists any JSON theme files in `Sources/RiftDemo/Themes`. Only `0x96f.json` is in the repository; other files there are ignored by git.
 
-Dropping an icon onto a folder or into another browser only logs what a file manager would do; the demo never changes your files.
+It works on your real files. It never replaces an existing item: a move or rename onto a taken name is refused, copies get a new name, and deleting means moving to the Trash.
 
-| Shortcut      | Action                            |
-| ------------- | --------------------------------- |
-| ⌘D / ⇧⌘D      | Split right / down                |
-| ⌘W / ⌥⌘W      | Close pane / close other panes    |
-| ⇧⌘↩           | Zoom pane                         |
-| ⌥⌘=           | Balance                           |
-| ⌥⌘ arrows     | Move focus                        |
-| ⌃⌘ arrows     | Swap with a neighbour             |
-| ⌥⌘F / ⌥⌘M     | Float or dock pane / minimise it  |
-| ⌘P            | Go to pane                        |
-| ⌥⌘S           | Fold or unfold the sidebar        |
-| ⌘N            | New window                        |
-| ⌘T / ⇧⌘W      | New tab / close tab               |
-| ⇧⌘] / ⇧⌘[     | Next / previous tab               |
-| ⌘[ / ⌘] / ⌘↑  | Back / forward / enclosing folder |
+| Shortcut      | Action                              |
+| ------------- | ----------------------------------- |
+| ⌘T / ⇧⌘W      | New tab / close tab                 |
+| ⌘\\ / ⇧⌘\\      | Split right / down                  |
+| ⌘W / ⌥⌘W      | Close pane / close other panes      |
+| ⇧⌘N           | New folder                          |
+| ⌘O            | Open                                |
+| ⌘D            | Duplicate                           |
+| ⌘C / ⌘V / ⌥⌘V | Copy / paste / move item here       |
+| ⌘⌫            | Move to Trash                       |
+| ⌘Z            | Undo the last file operation        |
+| Space / ⌘Y    | Quick Look                          |
+| ⌥⌘I           | Show or hide the inspector          |
+| ⌘F            | Filter                              |
+| ⌘1 / ⌘2       | As icons / as list                  |
+| ⇧⌘.           | Show or hide hidden files           |
+| ⌘[ / ⌘] / ⌘↑  | Back / forward / enclosing folder   |
+| ⇧⌘G / ⌘P      | Go to folder / go to pane           |
+| ⇧⌘] / ⇧⌘[     | Next / previous tab                 |
+| ⌥⌘ arrows     | Move focus between panes            |
+| ⌃⌘ arrows     | Swap a pane with its neighbour      |
+| ⌥⌘F / ⇧⌘↩     | Float or dock a pane / zoom it      |
+| ⌥⌘= / ⌥⌘S     | Balance panes / fold the sidebar    |

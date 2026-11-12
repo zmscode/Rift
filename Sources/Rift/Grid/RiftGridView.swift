@@ -89,6 +89,9 @@ public final class RiftGridView<ItemID: Hashable>: NSView {
 	public var onDragOut: (([ItemID], CGPoint) -> Void)?
 	/// The menu for a right-click: on the selection, or on nothing (an empty set).
 	public var menuProvider: ((Set<ItemID>) -> NSMenu?)?
+	/// A key was pressed while the grid has the keyboard. Return `true` if you handled it;
+	/// otherwise the grid does (arrow keys, Return, ⌘A, Escape).
+	public var onKeyDown: ((NSEvent) -> Bool)?
 	/// A name for each item, for accessibility.
 	public var itemLabel: ((ItemID) -> String)?
 
@@ -349,7 +352,10 @@ public final class RiftGridView<ItemID: Hashable>: NSView {
 		scrollToItem(id)
 	}
 
-	public override func keyDown(with event: NSEvent) { interpretKeyEvents([event]) }
+	public override func keyDown(with event: NSEvent) {
+		if onKeyDown?(event) == true { return }
+		interpretKeyEvents([event])
+	}
 
 	public override func moveLeft(_ sender: Any?) { moveCursor(.left, extending: false) }
 	public override func moveRight(_ sender: Any?) { moveCursor(.right, extending: false) }
@@ -859,19 +865,14 @@ final class RiftGridDragSession<ItemID: Hashable> {
 		if let group = source.dragGroup {
 			candidates += RiftGridView<ItemID>.grids(in: group).filter { $0 !== source }
 		}
-		let order = NSApp.orderedWindows
-		func rank(_ grid: RiftGridView<ItemID>) -> Int {
-			grid.window.flatMap(order.firstIndex(of:)) ?? .max
-		}
-		for grid in candidates.sorted(by: { rank($0) < rank($1) }) {
-			guard let window = grid.window, window.frame.contains(screen),
-				let content = window.contentView
-			else { continue }
+		// The frontmost window under the pointer decides: whatever is hit there is the target
+		// if it is one of the grids, and a grid in a window behind it gets nothing.
+		for window in NSApp.orderedWindows
+		where window.isVisible && !(window is NSPanel) && window.frame.contains(screen) {
+			guard let content = window.contentView else { return nil }
 			let point = window.convertPoint(fromScreen: screen)
 			let hit = content.hitTest(content.superview?.convert(point, from: nil) ?? point)
-			if hit === grid { return grid }
-			// The frontmost window under the pointer decides; a grid behind it gets nothing.
-			return nil
+			return candidates.first { $0 === hit }
 		}
 		return nil
 	}

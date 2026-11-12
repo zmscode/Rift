@@ -95,6 +95,7 @@ public struct RiftGrid<ID: Hashable, Content: View>: NSViewRepresentable {
 	private let onDropOnto: (([ID], ID) -> Bool)?
 	private let onInsert: (([ID], Int) -> Bool)?
 	private let onDragOut: (([ID], CGPoint) -> Void)?
+	private let onKeyDown: ((NSEvent) -> Bool)?
 	private let menu: ((Set<ID>) -> [RiftMenuItem])?
 	private let content: (RiftGridCell<ID>) -> Content
 
@@ -114,6 +115,7 @@ public struct RiftGrid<ID: Hashable, Content: View>: NSViewRepresentable {
 	///   - onInsert: decide whether to take items from another grid at an index (the default
 	///     takes them when `acceptsItems` is on).
 	///   - onDragOut: items were dropped outside every grid, at this screen point.
+	///   - onKeyDown: a key press while the grid has the keyboard; return `true` if handled.
 	///   - menu: the menu for a right-click on the selection (or on nothing: an empty set).
 	public init(
 		items: Binding<[ID]>, selection: Binding<Set<ID>>? = nil,
@@ -124,6 +126,7 @@ public struct RiftGrid<ID: Hashable, Content: View>: NSViewRepresentable {
 		label: ((ID) -> String)? = nil, onOpen: (([ID]) -> Void)? = nil,
 		canDropOnto: (([ID], ID) -> Bool)? = nil, onDropOnto: (([ID], ID) -> Bool)? = nil,
 		onInsert: (([ID], Int) -> Bool)? = nil, onDragOut: (([ID], CGPoint) -> Void)? = nil,
+		onKeyDown: ((NSEvent) -> Bool)? = nil,
 		menu: ((Set<ID>) -> [RiftMenuItem])? = nil,
 		@ViewBuilder content: @escaping (RiftGridCell<ID>) -> Content
 	) {
@@ -143,6 +146,7 @@ public struct RiftGrid<ID: Hashable, Content: View>: NSViewRepresentable {
 		self.onDropOnto = onDropOnto
 		self.onInsert = onInsert
 		self.onDragOut = onDragOut
+		self.onKeyDown = onKeyDown
 		self.menu = menu
 		self.content = content
 	}
@@ -209,6 +213,7 @@ public struct RiftGrid<ID: Hashable, Content: View>: NSViewRepresentable {
 			{ coordinator.parent.onDropOnto?($0, $1) ?? false }
 		}
 		grid.onDragOut = onDragOut.map { _ in { coordinator.parent.onDragOut?($0, $1) } }
+		grid.onKeyDown = onKeyDown.map { _ in { coordinator.parent.onKeyDown?($0) ?? false } }
 		grid.menuProvider = menu.map { _ in
 			{ RiftMenuItem.menu(coordinator.parent.menu?($0) ?? []) }
 		}
