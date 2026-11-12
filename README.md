@@ -157,7 +157,7 @@ It works on your real files. It never replaces an existing item: a move or renam
 | Shortcut      | Action                              |
 | ------------- | ----------------------------------- |
 | ⌘T / ⇧⌘W      | New tab / close tab                 |
-| ⌘\\ / ⇧⌘\\      | Split right / down                  |
+| ⌘\ / ⇧⌘\        | Split right / down                  |
 | ⌘W / ⌥⌘W      | Close pane / close other panes      |
 | ⇧⌘N           | New folder                          |
 | ⌘O            | Open                                |
