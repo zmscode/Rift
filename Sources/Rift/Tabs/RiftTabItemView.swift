@@ -20,16 +20,31 @@ protocol RiftTabItemHost<TabID>: NSView {
 	func itemClicked(_ id: TabID)
 	func itemClose(_ id: TabID)
 	func itemRenamed(_ id: TabID, to title: String)
-	func menu(for id: TabID) -> NSMenu
+	func menu(for id: TabID) -> NSMenu?
+	/// Whether a click on the selected tab edits its title.
+	var allowsRenaming: Bool { get }
 	func beginTabDrag(_ id: TabID, pointer: CGPoint)
 	func moveTabDrag(_ id: TabID, pointer: CGPoint)
 	func endTabDrag(_ id: TabID?, screenPoint: CGPoint?, cancelled: Bool)
+}
+
+extension RiftTabItemHost {
+	var allowsRenaming: Bool { true }
 }
 
 @MainActor
 final class RiftTabItemView<ID: Hashable>: NSView, NSTextFieldDelegate {
 	let id: ID
 	weak var bar: (any RiftTabItemHost<ID>)?
+	/// How it stands in a bar. In an attached one the close button of the selected tab always shows.
+	var shape: RiftTabShape = .capsule {
+		didSet {
+			guard shape != oldValue else { return }
+			closeButton.hoverCornerRadius = shape == .capsule ? nil : 5
+			closeButton.symbolPointSize = shape == .capsule ? 10 : 9
+			updateVisibility()
+		}
+	}
 	/// Laid out as a sidebar row (no divider; sizes follow `scale`).
 	var isVertical = false { didSet { if isVertical != oldValue { needsLayout = true } } }
 	/// The sidebar text size over 13 (vertical rows): the title, close button and corners scale.
@@ -98,6 +113,7 @@ final class RiftTabItemView<ID: Hashable>: NSView, NSTextFieldDelegate {
 	private let closeButton = RiftChromeIconButton()
 	private var editor: NSTextField?
 	private var density: RiftChromeDensity = .comfortable
+	private var textColors: (selected: NSColor, others: NSColor) = (.labelColor, .labelColor)
 
 	// Press tracking
 	private var pressPoint: CGPoint?
@@ -159,13 +175,16 @@ final class RiftTabItemView<ID: Hashable>: NSView, NSTextFieldDelegate {
 	}
 	private var firstMouseTimestamp: TimeInterval?
 
+	/// - Parameter mutedTextColor: For the title while the tab isn't selected. `nil` is the same as
+	///   `textColor`.
 	func applyLooks(
-		hover: RiftSurfaceStyle, density: RiftChromeDensity, textColor: NSColor, windowActive: Bool
+		hover: RiftSurfaceStyle, density: RiftChromeDensity, textColor: NSColor,
+		mutedTextColor: NSColor? = nil, windowActive: Bool
 	) {
 		self.density = density
 		hoverSurface.style = hover
-		label.textColor = textColor
-		icon.contentTintColor = textColor
+		textColors = (textColor, mutedTextColor ?? textColor)
+		updateTextColor()
 		closeButton.foregroundColor = textColor
 		// The separator colour at 18% (13.5% in background windows).
 		effectiveAppearance.performAsCurrentDrawingAppearance {
@@ -175,11 +194,17 @@ final class RiftTabItemView<ID: Hashable>: NSView, NSTextFieldDelegate {
 		needsLayout = true
 	}
 
+	private func updateTextColor() {
+		let color = isSelected ? textColors.selected : textColors.others
+		label.textColor = color
+		icon.contentTintColor = color
+	}
+
 	override func layout() {
 		super.layout()
 		let item = RiftTabItemLayout.resolve(
 			size: bounds.size, density: density, showsCloseButton: showsCloseButton,
-			hasIcon: !icon.isHidden, vertical: isVertical, scale: scale)
+			hasIcon: !icon.isHidden, vertical: isVertical, scale: scale, shape: shape)
 		divider.isHidden = isVertical
 		CATransaction.begin()
 		CATransaction.setDisableActions(true)
@@ -225,10 +250,13 @@ final class RiftTabItemView<ID: Hashable>: NSView, NSTextFieldDelegate {
 		didInitialTitleLayout = true
 	}
 
-	/// Only while hovered (or kept showing by the bar).
-	private var showsCloseButton: Bool { isClosable && (isHovered || keepsCloseButtonShown) }
+	/// Only while hovered (or kept showing by the bar), unless this is a selected attached tab.
+	private var showsCloseButton: Bool {
+		isClosable && (isHovered || keepsCloseButtonShown || (isSelected && shape != .capsule))
+	}
 
 	private func updateVisibility(animated: Bool = false) {
+		updateTextColor()
 		closeButton.isHidden = !showsCloseButton
 		let alpha: CGFloat = isHovered && !isSelected ? 1 : 0
 		RiftTabAnimator.setAlpha(hoverSurface, alpha, timing: animated ? animation.hover : nil)
@@ -285,7 +313,8 @@ final class RiftTabItemView<ID: Hashable>: NSView, NSTextFieldDelegate {
 		// comes within a double-click interval of the click that activated the window.
 		let sinceFirstMouse = firstMouseTimestamp.map { event.timestamp - $0 } ?? .infinity
 		armsRename =
-			isSelected && event.clickCount == 1 && (window?.isKeyWindow ?? false)
+			bar?.allowsRenaming == true
+			&& isSelected && event.clickCount == 1 && (window?.isKeyWindow ?? false)
 			&& NSApp.isActive && sinceFirstMouse > NSEvent.doubleClickInterval
 		if !isSelected { bar?.itemClicked(id) }
 	}
@@ -316,6 +345,13 @@ final class RiftTabItemView<ID: Hashable>: NSView, NSTextFieldDelegate {
 			armsRename = false
 			beginRenaming()
 		}
+	}
+
+	/// A click with the middle button closes the tab, as in browsers.
+	override func otherMouseUp(with event: NSEvent) {
+		guard event.buttonNumber == 2, bounds.contains(convert(event.locationInWindow, from: nil))
+		else { return super.otherMouseUp(with: event) }
+		bar?.itemClose(id)
 	}
 
 	func beginRenaming() {

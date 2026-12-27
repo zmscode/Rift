@@ -38,6 +38,17 @@ public enum RiftHeaderDragBehavior: Sendable, Equatable {
 	case moveWindow
 }
 
+/// How the header bar of a pane looks.
+public enum RiftPaneHeaderStyle: Sendable, Equatable {
+	/// A bar of its own: the window's background, tinted while the pane has the focus, with a line
+	/// under it.
+	case bar
+	/// Part of the pane: only the title and the buttons, over whatever the content or surface draws.
+	/// The title of the focused pane is in the text colour, and the close button shows while the
+	/// pointer is over the header.
+	case plain
+}
+
 /// Appearance and behaviour of a `RiftView`.
 public struct RiftConfiguration: Equatable {
 	// Window
@@ -92,6 +103,8 @@ public struct RiftConfiguration: Equatable {
 	/// Height of the header bar, or of the invisible strip when headers are off. In a headless
 	/// window this is also the row the window buttons are centred in.
 	public var headerHeight: CGFloat = 28
+	/// How header bars look.
+	public var headerStyle: RiftPaneHeaderStyle = .bar
 	/// Space kept above pane content when headers are off (like a terminal's top padding).
 	/// The invisible top strip still sits over it. 0 lets content reach the top edge.
 	public var headerlessTopInset: CGFloat = 0

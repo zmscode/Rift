@@ -52,6 +52,20 @@ public final class RiftTabBarView<ID: Hashable>: NSView, RiftPaneDropAccepting {
 			}
 		}
 	}
+	/// Capsules on a track, or tabs that stand on what is under the bar. The colours are `surfaces`
+	/// either way, and `RiftTabSurfaces.attached` is made for the second kind.
+	public var shape: RiftTabShape = .capsule {
+		didSet { if shape != oldValue { restyle() } }
+	}
+	/// Whether clicking the selected tab, or picking it from the menu, edits its title.
+	public var allowsRenaming = true
+	/// Whether the empty part of the bar moves the window, and does what a titlebar does when
+	/// double-clicked. For a bar at the top of a window without a titlebar.
+	public var movesWindow = false
+	/// Whether to keep the room clear that a sidebar around the bar asks for.
+	public var followsSidebars = true {
+		didSet { if followsSidebars != oldValue { needsLayout = true } }
+	}
 	/// Tabs share all the width instead of stopping at 240pt.
 	public var fillsAvailableSpace = false {
 		didSet { if fillsAvailableSpace != oldValue { needsLayout = true } }
@@ -92,12 +106,17 @@ public final class RiftTabBarView<ID: Hashable>: NSView, RiftPaneDropAccepting {
 	/// A dragged pane dropped between tabs: make it a new tab at the index. Return whether it was
 	/// taken (it is then removed from its layout).
 	public var onPaneDrop: ((AnyHashable, Int) -> Bool)?
+	/// Makes the menu for a right-click on a tab, in place of the built-in one.
+	public var tabMenu: ((ID) -> NSMenu?)?
 
 	// MARK: State
 
 	private let trackSurface = RiftSurfaceStackView()
 	private let clipView = RiftTabClipView()
 	private let selectionSurface = RiftSurfaceStackView()
+	private let attachedSelection = RiftAttachedTabView()
+	/// Runs along the bottom of the bar, under the selected tab, if tabs are attached.
+	private let baseLine = CALayer()
 	private let placeholder = RiftSurfaceStackView()
 	private let newTabButton = RiftChromeIconButton()
 	private var itemViews: [ID: RiftTabItemView<ID>] = [:]
@@ -113,6 +132,9 @@ public final class RiftTabBarView<ID: Hashable>: NSView, RiftPaneDropAccepting {
 	private var trackInset: CGFloat = 0
 	/// Room a sidebar asks for (its window buttons and toggle), on top of the insets.
 	private var chromeRoom: (leading: CGFloat, trailing: CGFloat) = (0, 0)
+	/// Held while the pointer is over a tab or a button, so that dragging it there doesn't move a
+	/// window whose titlebar the bar takes the place of.
+	private var movementLock: RiftMovementLockToken?
 
 	// Tab drag
 	private var draggedTab: ID?
@@ -139,10 +161,14 @@ public final class RiftTabBarView<ID: Hashable>: NSView, RiftPaneDropAccepting {
 		clipView.addSubview(placeholder)
 		placeholder.isHidden = true
 		clipView.addSubview(selectionSurface)
+		clipView.addSubview(attachedSelection)
+		layer?.addSublayer(baseLine)
+		baseLine.zPosition = -1
 		newTabButton.symbolName = "plus"
 		newTabButton.target = self
 		newTabButton.action = #selector(newTab)
 		newTabButton.toolTip = "New Tab"
+		newTabButton.setAccessibilityLabel("New Tab")
 		addSubview(newTabButton)
 		restyle()
 		RiftViewRegistry.register(self)
@@ -164,6 +190,8 @@ public final class RiftTabBarView<ID: Hashable>: NSView, RiftPaneDropAccepting {
 		super.viewDidMoveToWindow()
 		let center = NotificationCenter.default
 		center.removeObserver(self)
+		movementLock?.release()
+		movementLock = nil
 		if let window {
 			for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
 				center.addObserver(
@@ -186,12 +214,13 @@ public final class RiftTabBarView<ID: Hashable>: NSView, RiftPaneDropAccepting {
 		super.layout()
 		let order = dragOrder ?? tabs.map(\.id)
 		let slotCount = order.count + (paneDropIndex == nil ? 0 : 1)
-		let leading = leadingInset + chromeRoom.leading
-		let trailing = trailingInset + chromeRoom.trailing
+		let leading = leadingInset + (followsSidebars ? chromeRoom.leading : 0)
+		let trailing = trailingInset + (followsSidebars ? chromeRoom.trailing : 0)
 		var layout = RiftTabBarLayout.resolve(
 			bounds: bounds, count: slotCount, density: density, leadingInset: leading,
 			trailingInset: trailing, showsNewTabButton: showsNewTabButton,
-			fills: fillsAvailableSpace, scrollOffset: scrollOffset, heldTabWidth: heldTabWidth)
+			fills: fillsAvailableSpace, scrollOffset: scrollOffset, heldTabWidth: heldTabWidth,
+			shape: shape)
 		if revealsSelectedTab, let selectedTab, let index = order.firstIndex(of: selectedTab),
 			layout.tabFrames.indices.contains(index)
 		{
@@ -201,13 +230,16 @@ public final class RiftTabBarView<ID: Hashable>: NSView, RiftPaneDropAccepting {
 			let offset = RiftTabBarMath.revealingOffset(
 				current: layout.scrollOffset, tabMinX: frame.minX - base,
 				tabMaxX: frame.maxX - base,
-				trackWidth: layout.trackFrame.width, maximum: layout.maximumScrollOffset)
+				// This keeps 2pt clear at either end, which attached tabs have done already.
+				trackWidth: layout.trackFrame.width + (shape == .capsule ? 0 : 4),
+				maximum: layout.maximumScrollOffset)
 			if offset != layout.scrollOffset {
 				scrollOffset = offset
 				layout = RiftTabBarLayout.resolve(
 					bounds: bounds, count: slotCount, density: density, leadingInset: leading,
 					trailingInset: trailing, showsNewTabButton: showsNewTabButton,
-					fills: fillsAvailableSpace, scrollOffset: offset, heldTabWidth: heldTabWidth)
+					fills: fillsAvailableSpace, scrollOffset: offset, heldTabWidth: heldTabWidth,
+					shape: shape)
 			}
 		}
 		scrollOffset = layout.scrollOffset
@@ -215,9 +247,14 @@ public final class RiftTabBarView<ID: Hashable>: NSView, RiftPaneDropAccepting {
 
 		let animated = animatesNextLayout
 		animatesNextLayout = false
-		let track = layout.trackFrame
-		place(clipView, track.insetBy(dx: -2, dy: -4), animated: false)
-		let toClip = CGPoint(x: -(track.minX - 2), y: -(track.minY - 4))
+		let clip = layout.clipFrame
+		place(clipView, clip, animated: false)
+		let toClip = CGPoint(x: -clip.minX, y: -clip.minY)
+		let line = attachedLineWidth
+		CATransaction.begin()
+		CATransaction.setDisableActions(true)
+		baseLine.frame = CGRect(x: 0, y: bounds.maxY - line, width: bounds.width, height: line)
+		CATransaction.commit()
 
 		newTabButton.isHidden = layout.newTabButtonFrame == nil
 		if let frame = layout.newTabButtonFrame { place(newTabButton, frame, animated: animated) }
@@ -259,23 +296,34 @@ public final class RiftTabBarView<ID: Hashable>: NSView, RiftPaneDropAccepting {
 		if let selectedTab, let view = itemViews[selectedTab],
 			let index = order.firstIndex(of: selectedTab), slots.indices.contains(index)
 		{
-			selectionSurface.isHidden = false
-			let target = selectedTab == draggedTab ? view.frame : slots[index]
-			if selectionSurface.frame.isEmpty { selectionSurface.frame = target }
-			place(selectionSurface, target, animated: animated && selectedTab != draggedTab)
+			selectionView.isHidden = false
+			let target = selectionFrame(selectedTab == draggedTab ? view.frame : slots[index])
+			if selectionView.frame.isEmpty { selectionView.frame = target }
+			place(selectionView, target, animated: animated && selectedTab != draggedTab)
 		} else {
-			selectionSurface.isHidden = true
+			selectionView.isHidden = true
 		}
 		updateTrack(animated: animated)
 		updateChrome()
 	}
 
+	/// What the selected tab looks like, behind its title.
+	private var selectionView: NSView { shape == .capsule ? selectionSurface : attachedSelection }
+
+	/// Attached tabs have feet that stick out at the sides.
+	private func selectionFrame(_ tab: CGRect) -> CGRect {
+		tab.insetBy(dx: -(shape.attachedTabs?.footRadius ?? 0), dy: 0)
+	}
+
+	private var attachedLineWidth: CGFloat { attachedSelection.style.strokes.first?.width ?? 0 }
+
 	/// The track hugs the tabs: the first through the last grown by 2pt (no wider than the strip
 	/// plus 4pt), stretched to keep 2pt around a dragged tab, and faded out while there is only
 	/// one tab (unless tabs fill the bar).
 	private func updateTrack(animated: Bool) {
-		guard let resolved else { return }
-		let fromClip = CGPoint(x: resolved.trackFrame.minX - 2, y: resolved.trackFrame.minY - 4)
+		guard let resolved, shape == .capsule else { return trackSurface.isHidden = true }
+		trackSurface.isHidden = false
+		let fromClip = resolved.clipFrame.origin
 		var frames = resolved.tabFrames
 		if let draggedTab, let view = itemViews[draggedTab] {
 			frames.append(view.frame.offsetBy(dx: fromClip.x, dy: fromClip.y))
@@ -349,11 +397,17 @@ public final class RiftTabBarView<ID: Hashable>: NSView, RiftPaneDropAccepting {
 		view.bar = self
 		clipView.addSubview(view, positioned: .above, relativeTo: selectionSurface)
 		itemViews[id] = view
-		let looks = (theme.map { surfaces.themed($0) } ?? surfaces).looks(isDark: isDark)
-		view.applyLooks(
-			hover: looks.hover, density: density, textColor: textColor, windowActive: isWindowActive
-		)
+		apply((theme.map { surfaces.themed($0) } ?? surfaces).looks(isDark: isDark), to: view)
 		return view
+	}
+
+	private func apply(_ looks: RiftTabSurfaces.Looks, to view: RiftTabItemView<ID>) {
+		view.shape = shape
+		view.applyLooks(
+			hover: looks.hover, density: density, textColor: textColor,
+			// The selected one of attached tabs is told apart by more than its outline.
+			mutedTextColor: shape == .capsule ? textColor : mutedTextColor,
+			windowActive: isWindowActive)
 	}
 
 	private var isDark: Bool {
@@ -366,11 +420,24 @@ public final class RiftTabBarView<ID: Hashable>: NSView, RiftPaneDropAccepting {
 		return .rift(.content, in: theme)
 	}
 
+	private var mutedTextColor: NSColor {
+		guard let theme else { return .secondaryLabelColor }
+		return .rift(.contentSecondary, in: theme)
+	}
+
 	private func restyle() {
 		let base = theme.map { surfaces.themed($0) } ?? surfaces
 		let looks = base.looks(isDark: isDark)
 		trackSurface.style = isWindowActive ? looks.track : looks.inactiveWindowTrack
 		selectionSurface.style = isWindowActive ? looks.selection : looks.inactiveWindowSelection
+		selectionSurface.isHidden = shape != .capsule || selectionSurface.isHidden
+		attachedSelection.isHidden = shape == .capsule || attachedSelection.isHidden
+		attachedSelection.style = selectionSurface.style
+		if let tabs = shape.attachedTabs { attachedSelection.tabs = tabs }
+		baseLine.isHidden = shape == .capsule
+		effectiveAppearance.performAsCurrentDrawingAppearance {
+			baseLine.backgroundColor = attachedSelection.style.strokes.first?.color.cgColor
+		}
 		// White at 11.2% (dark) or black at 8% (light), with a 1pt separator-coloured outline.
 		var placeholderStyle = RiftSurfaceStyle()
 		placeholderStyle.cornerRadius = RiftTabBarMath.tabCornerRadius
@@ -379,11 +446,8 @@ public final class RiftTabBarView<ID: Hashable>: NSView, RiftPaneDropAccepting {
 		placeholderStyle.strokes = [RiftSurfaceStroke(color: .separatorColor)]
 		placeholder.style = placeholderStyle
 		newTabButton.foregroundColor = textColor
-		for view in itemViews.values {
-			view.applyLooks(
-				hover: looks.hover, density: density, textColor: textColor,
-				windowActive: isWindowActive)
-		}
+		newTabButton.hoverCornerRadius = shape.attachedTabs.map { max(0, $0.cornerRadius - 2) }
+		for view in itemViews.values { apply(looks, to: view) }
 		trackInset = looks.trackInset
 		needsLayout = true
 	}
@@ -406,7 +470,7 @@ public final class RiftTabBarView<ID: Hashable>: NSView, RiftPaneDropAccepting {
 			view.layer?.zPosition =
 				id == draggedTab ? 4 : id == selectedTab ? 3 : id == hoveredTab ? 2 : 1
 		}
-		selectionSurface.layer?.zPosition = selectedTab == draggedTab && draggedTab != nil ? 3.5 : 0
+		selectionView.layer?.zPosition = selectedTab == draggedTab && draggedTab != nil ? 3.5 : 0
 	}
 
 	// MARK: Pointer
@@ -427,6 +491,7 @@ public final class RiftTabBarView<ID: Hashable>: NSView, RiftPaneDropAccepting {
 
 	public override func mouseExited(with event: NSEvent) {
 		hoveredTab = nil
+		refreshMovementLock()
 		if heldTabWidth != nil {
 			heldTabWidth = nil
 			layoutAnimated()
@@ -442,6 +507,24 @@ public final class RiftTabBarView<ID: Hashable>: NSView, RiftPaneDropAccepting {
 	private func updateHover(_ event: NSEvent) {
 		guard draggedTab == nil else { return }
 		hoveredTab = tab(at: convert(event.locationInWindow, from: nil))
+		refreshMovementLock()
+	}
+
+	/// Goes by where the pointer is now, since nothing is heard of it while a tab is dragged.
+	private func refreshMovementLock() {
+		var isOverTab = draggedTab != nil
+		if let window, window.isVisible, !isHiddenOrHasHiddenAncestor {
+			let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+			isOverTab =
+				isOverTab || tab(at: point) != nil
+				|| (!newTabButton.isHidden && newTabButton.frame.contains(point))
+		}
+		if isOverTab, movementLock == nil, let window {
+			movementLock = RiftWindowMovementLock.acquire(window)
+		} else if !isOverTab, let lock = movementLock {
+			movementLock = nil
+			lock.release()
+		}
 	}
 
 	private func tab(at point: CGPoint) -> ID? {
@@ -463,6 +546,14 @@ public final class RiftTabBarView<ID: Hashable>: NSView, RiftPaneDropAccepting {
 	}
 
 	public override func mouseDown(with event: NSEvent) {
+		if movesWindow, let window {
+			if event.clickCount == 2 {
+				RiftHeadlessWindow.performTitlebarDoubleClick(on: window, event: event)
+			} else {
+				window.performDrag(with: event)
+			}
+			return
+		}
 		// A double-click on the empty bar opens a new tab.
 		if event.clickCount == 2, tab(at: convert(event.locationInWindow, from: nil)) == nil {
 			onNewTab?()
@@ -531,14 +622,18 @@ public final class RiftTabBarView<ID: Hashable>: NSView, RiftPaneDropAccepting {
 			subject: subject, rows: rows, in: host, spotlight: rect, confirm: confirm, cancel: {})
 	}
 
-	func menu(for id: ID) -> NSMenu {
+	func menu(for id: ID) -> NSMenu? {
+		if let tabMenu { return tabMenu(id) }
 		let menu = NSMenu()
 		let order = tabs.map(\.id)
 		let index = order.firstIndex(of: id) ?? 0
-		menu.addItem(
-			RiftClosureMenuItem(title: "Rename Tab…") { [weak self] in self?.itemRequestsRename(id)
-			})
-		menu.addItem(.separator())
+		if allowsRenaming {
+			menu.addItem(
+				RiftClosureMenuItem(title: "Rename Tab…") { [weak self] in
+					self?.itemRequestsRename(id)
+				})
+			menu.addItem(.separator())
+		}
 		let back = RiftClosureMenuItem(title: "Move Tab Backward") { [weak self] in
 			self?.onMove?(id, index - 1)
 		}
@@ -583,20 +678,22 @@ public final class RiftTabBarView<ID: Hashable>: NSView, RiftPaneDropAccepting {
 			let resolved
 		else { return }
 		let track = resolved.trackFrame.offsetBy(
-			dx: -(resolved.trackFrame.minX - 2), dy: -(resolved.trackFrame.minY - 4))
-		let origin = RiftTabBarMath.draggedOrigin(
+			dx: -resolved.clipFrame.minX, dy: -resolved.clipFrame.minY)
+		var origin = RiftTabBarMath.draggedOrigin(
 			pointer: clipView.convert(pointer, from: nil), startPointer: dragStartPointer,
 			startOrigin: dragStartOrigin, size: view.frame.size,
 			track: CGRect(
 				x: track.minX - scrollOffset, y: track.minY,
 				width: max(track.width, contentWidth(resolved)),
 				height: track.height))
+		// An attached tab slides along the edge it stands on.
+		if shape != .capsule { origin.y = track.minY }
 		view.setFrameOrigin(origin)
-		if selectedTab == id { selectionSurface.frame = view.frame }
+		if selectedTab == id { selectionView.frame = selectionFrame(view.frame) }
 		updateTrack(animated: false)
 
 		guard let current = order.firstIndex(of: id) else { return }
-		let mids = resolved.tabFrames.map { $0.midX - (resolved.trackFrame.minX - 2) }
+		let mids = resolved.tabFrames.map { $0.midX - resolved.clipFrame.minX }
 		let target = RiftTabBarMath.reorderedIndex(
 			draggedMidX: view.frame.midX, current: current, slotMidXs: mids)
 		if target != current {
@@ -608,7 +705,7 @@ public final class RiftTabBarView<ID: Hashable>: NSView, RiftPaneDropAccepting {
 	}
 
 	private func contentWidth(_ layout: RiftTabBarLayout) -> CGFloat {
-		RiftTabBarMath.contentWidth(tabWidth: layout.tabWidth, count: layout.tabFrames.count)
+		(layout.tabFrames.last?.maxX ?? 0) - (layout.tabFrames.first?.minX ?? 0)
 	}
 
 	func endTabDrag(_ id: ID? = nil, screenPoint: CGPoint? = nil, cancelled: Bool = false) {
@@ -637,6 +734,7 @@ public final class RiftTabBarView<ID: Hashable>: NSView, RiftPaneDropAccepting {
 		returningTab = dragged
 		layoutAnimated()
 		returningTab = nil
+		refreshMovementLock()
 	}
 
 	// MARK: Pane drops
@@ -648,8 +746,7 @@ public final class RiftTabBarView<ID: Hashable>: NSView, RiftPaneDropAccepting {
 		}
 		let inClip = clipView.convert(point, from: self)
 		// The placeholder slot follows the pointer, with the same give as dragging a tab.
-		let base = resolved.trackFrame.minX - 2
-		let mids = resolved.tabFrames.map { $0.midX - base }
+		let mids = resolved.tabFrames.map { $0.midX - resolved.clipFrame.minX }
 		let index: Int
 		if let current = paneDropIndex {
 			index = RiftTabBarMath.reorderedIndex(
@@ -714,6 +811,7 @@ public final class RiftTabBarView<ID: Hashable>: NSView, RiftPaneDropAccepting {
 
 	isolated deinit {
 		springLoadTimer?.invalidate()
+		movementLock?.release()
 		NotificationCenter.default.removeObserver(self)
 	}
 }

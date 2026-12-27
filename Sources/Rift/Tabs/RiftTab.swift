@@ -124,6 +124,46 @@ public struct RiftTabSurfaces: Hashable, Sendable {
 				trackInset: compact ? 1 : 0))
 	}
 
+	/// Tabs for a bar inside a toolbar: no track, and plain fills for the selected tab (the text
+	/// colour at 10%, 6% in background windows) and a hovered one (6%). A toolbar draws glass over
+	/// the titles, so there is none.
+	public static let plain: RiftTabSurfaces = {
+		func style(_ white: CGFloat, _ alpha: CGFloat) -> RiftSurfaceStyle {
+			var style = RiftSurfaceStyle()
+			style.cornerRadius = RiftTabBarMath.tabCornerRadius
+			style.fill = RiftSurfaceFill(
+				color: NSColor(srgbRed: white, green: white, blue: white, alpha: alpha),
+				role: .content)
+			return style
+		}
+		func looks(_ white: CGFloat) -> Looks {
+			Looks(
+				track: RiftSurfaceStyle(), inactiveWindowTrack: RiftSurfaceStyle(),
+				selection: style(white, 0.1), inactiveWindowSelection: style(white, 0.06),
+				hover: style(white, 0.06))
+		}
+		return RiftTabSurfaces(light: looks(0), dark: looks(1))
+	}()
+
+	/// Tabs that stand on what is under the bar (see `RiftTabShape.attached`): the selected one has the
+	/// canvas's colour and an outline, a hovered one a light fill. Without a theme these are the
+	/// system's colours for a page of text and for lines.
+	public static let attached: RiftTabSurfaces = {
+		func looks(_ white: CGFloat) -> Looks {
+			var selection = RiftSurfaceStyle()
+			selection.fill = RiftSurfaceFill(color: .textBackgroundColor, role: .canvas)
+			selection.strokes = [RiftSurfaceStroke(color: .separatorColor, role: .stroke)]
+			var hover = RiftSurfaceStyle()
+			hover.fill = RiftSurfaceFill(
+				color: NSColor(srgbRed: white, green: white, blue: white, alpha: 0.07),
+				role: .content)
+			return Looks(
+				track: RiftSurfaceStyle(), inactiveWindowTrack: RiftSurfaceStyle(),
+				selection: selection, inactiveWindowSelection: selection, hover: hover)
+		}
+		return RiftTabSurfaces(light: looks(0), dark: looks(1))
+	}()
+
 	/// These looks in a theme's colours: role-bound colours (the light track, hover, selection tint
 	/// and shadow) take their role's colour, canvas greys the theme's canvas.
 	public func themed(_ selection: RiftThemeSelection) -> RiftTabSurfaces {

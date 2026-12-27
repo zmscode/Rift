@@ -21,6 +21,7 @@ public struct RiftTabBar<ID: Hashable>: NSViewRepresentable {
 	private let fillsAvailableSpace: Bool
 	private let leadingInset: CGFloat
 	private let trailingInset: CGFloat
+	private let surfaces: RiftTabSurfaces?
 	private let theme: RiftThemeSelection?
 	private let dragGroup: String
 	private let onNewTab: (() -> Void)?
@@ -30,6 +31,7 @@ public struct RiftTabBar<ID: Hashable>: NSViewRepresentable {
 
 	/// - Parameters:
 	///   - leadingInset: room for the window buttons when the bar sits in the title bar.
+	///   - surfaces: how the tabs look; `nil` is `.modern(density)`.
 	///   - dragGroup: panes dragged from Rift views with this `RiftView.groupIdentifier`
 	///     can be dropped on the bar (the default matches theirs).
 	///   - onNewTab: shows the new-tab button (and double-clicking the empty bar).
@@ -40,7 +42,8 @@ public struct RiftTabBar<ID: Hashable>: NSViewRepresentable {
 	public init(
 		tabs: Binding<[RiftTab<ID>]>, selection: Binding<ID?>,
 		density: RiftChromeDensity = .comfortable, fillsAvailableSpace: Bool = false,
-		leadingInset: CGFloat = 0, trailingInset: CGFloat = 0, theme: RiftThemeSelection? = nil,
+		leadingInset: CGFloat = 0, trailingInset: CGFloat = 0, surfaces: RiftTabSurfaces? = nil,
+		theme: RiftThemeSelection? = nil,
 		dragGroup: String = "rift.default", onClose: ((ID) -> Void)? = nil,
 		onTearOff: ((ID, CGPoint) -> Void)? = nil,
 		onPaneDrop: ((AnyHashable, Int) -> Bool)? = nil, onNewTab: (() -> Void)? = nil
@@ -51,6 +54,7 @@ public struct RiftTabBar<ID: Hashable>: NSViewRepresentable {
 		self.fillsAvailableSpace = fillsAvailableSpace
 		self.leadingInset = leadingInset
 		self.trailingInset = trailingInset
+		self.surfaces = surfaces
 		self.theme = theme
 		self.dragGroup = dragGroup
 		self.onNewTab = onNewTab
@@ -112,7 +116,7 @@ public struct RiftTabBar<ID: Hashable>: NSViewRepresentable {
 		let coordinator = context.coordinator
 		coordinator.parent = self
 		view.density = density
-		view.surfaces = .modern(density)
+		view.surfaces = surfaces ?? .modern(density)
 		view.fillsAvailableSpace = fillsAvailableSpace
 		view.leadingInset = leadingInset
 		view.trailingInset = trailingInset

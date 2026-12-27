@@ -294,6 +294,7 @@ open class RiftView<PaneID: Hashable & Sendable>: NSView, RiftDividerLinesHost {
 		container.headerHeight = configuration.headerHeight
 		container.headerlessTopInset = configuration.headerlessTopInset
 		container.header.showsCloseButton = configuration.showsCloseButtons
+		container.header.style = configuration.headerStyle
 		container.cornerRadius = configuration.paneCornerRadius
 		container.border.isEnabled = false  // drawn by focusOverlay
 		applySurface(to: container)

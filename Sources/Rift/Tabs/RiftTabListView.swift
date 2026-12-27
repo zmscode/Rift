@@ -339,7 +339,7 @@ public final class RiftTabListView<ID: Hashable>: NSView, RiftTabItemHost, RiftP
 			subject: subject, rows: rows, in: host, spotlight: rect, confirm: confirm, cancel: {})
 	}
 
-	func menu(for id: ID) -> NSMenu {
+	func menu(for id: ID) -> NSMenu? {
 		let menu = NSMenu()
 		let order = tabs.map(\.id)
 		let index = order.firstIndex(of: id) ?? 0

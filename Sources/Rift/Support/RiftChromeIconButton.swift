@@ -21,6 +21,8 @@ public final class RiftChromeIconButton: NSButton {
 	public var showsHoverBackground = true { didSet { updateAppearance() } }
 	/// The hover background; `nil` uses the foreground colour at 8% (dark) or 7.5% (light).
 	public var hoverBackgroundColor: NSColor? { didSet { updateAppearance() } }
+	/// How round the hover background is; `nil` makes it a circle.
+	public var hoverCornerRadius: CGFloat? { didSet { needsLayout = true } }
 	/// Insets the hover background from the button's edges.
 	public var backgroundInset: CGFloat = 0 { didSet { needsLayout = true } }
 	/// Builds the menu shown on right-click (or Control-click); `nil` shows none.
@@ -59,9 +61,9 @@ public final class RiftChromeIconButton: NSButton {
 		CATransaction.setDisableActions(true)
 		let rect = bounds.insetBy(dx: backgroundInset, dy: backgroundInset)
 		hoverLayer.frame = rect
-		// A circle (or capsule) the size of the button.
-		hoverLayer.cornerRadius = min(rect.width, rect.height) / 2
-		layer?.cornerRadius = min(bounds.width, bounds.height) / 2
+		// A circle (or capsule) the size of the button, unless it says otherwise.
+		hoverLayer.cornerRadius = hoverCornerRadius ?? min(rect.width, rect.height) / 2
+		layer?.cornerRadius = hoverCornerRadius ?? min(bounds.width, bounds.height) / 2
 		CATransaction.commit()
 	}
 

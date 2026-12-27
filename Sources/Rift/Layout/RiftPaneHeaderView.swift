@@ -44,7 +44,7 @@ public struct RiftPaneHeaderAction: Identifiable {
 
 final class RiftPaneHeaderView: RiftFlippedView, NSTextFieldDelegate {
 	private let titleField = NSTextField(labelWithString: "")
-	private let closeButton = NSButton()
+	private let closeButton = RiftChromeIconButton()
 	private let grip = RiftHeaderGripView()
 	private var actionButtons: [RiftChromeIconButton] = []
 	private var editor: NSTextField?
@@ -95,6 +95,13 @@ final class RiftPaneHeaderView: RiftFlippedView, NSTextFieldDelegate {
 			needsDisplay = true
 		}
 	}
+	var style: RiftPaneHeaderStyle = .bar {
+		didSet {
+			guard style != oldValue else { return }
+			updateCloseButton()
+			needsDisplay = true
+		}
+	}
 	/// Space kept clear at the leading edge, for the window's buttons.
 	var leadingInset: CGFloat = 0 { didSet { if leadingInset != oldValue { needsLayout = true } } }
 	/// Room kept clear at the trailing edge (for example for a sidebar's toggle button).
@@ -111,11 +118,23 @@ final class RiftPaneHeaderView: RiftFlippedView, NSTextFieldDelegate {
 	/// Called when the pointer enters or leaves the header.
 	var onPointerRegionChange: (() -> Void)?
 	private var headerTrackingArea: NSTrackingArea?
+	private var isPointerOver = false { didSet { if isPointerOver != oldValue { updateCloseButton(animated: true) } } }
 	var onGripMouseDown: ((NSEvent) -> Void)? {
 		get { grip.onMouseDown }
 		set { grip.onMouseDown = newValue }
 	}
 	var onClose: (() -> Void)?
+
+	/// A plain header keeps its close button out of sight until the pointer is over the header.
+	/// VoiceOver finds it either way.
+	private func updateCloseButton(animated: Bool = false) {
+		let alpha: CGFloat = style == .bar || isPointerOver ? 1 : 0
+		guard closeButton.alphaValue != alpha else { return }
+		NSAnimationContext.runAnimationGroup { context in
+			context.duration = animated ? 0.14 : 0
+			closeButton.animator().alphaValue = alpha
+		}
+	}
 
 	private func updateVisibility() {
 		titleField.isHidden = isBare
@@ -132,12 +151,9 @@ final class RiftPaneHeaderView: RiftFlippedView, NSTextFieldDelegate {
 		titleField.alignment = .center
 		addSubview(titleField)
 
-		closeButton.image = NSImage(
-			systemSymbolName: "xmark", accessibilityDescription: "Close Pane")
-		closeButton.isBordered = false
-		closeButton.imagePosition = .imageOnly
-		closeButton.symbolConfiguration = .init(pointSize: 9, weight: .semibold)
-		closeButton.contentTintColor = .secondaryLabelColor
+		closeButton.symbolName = "xmark"
+		closeButton.symbolPointSize = 9
+		closeButton.toolTip = "Close Pane"
 		closeButton.target = self
 		closeButton.action = #selector(closeClicked)
 		closeButton.setAccessibilityLabel("Close Pane")
@@ -214,14 +230,15 @@ final class RiftPaneHeaderView: RiftFlippedView, NSTextFieldDelegate {
 		super.layout()
 		// A hidden header (the top strip is in use) is laid out when it is shown again.
 		guard !isHidden else { return }
-		let size: CGFloat = 16
-		let y = ((bounds.height - size) / 2).rounded()
 		var x = leadingInset + 6
 		if !closeButton.isHidden {
-			closeButton.frame = CGRect(x: x, y: y, width: size, height: size)
-			x += size + 4
+			closeButton.frame = CGRect(
+				x: x, y: ((bounds.height - 20) / 2).rounded(), width: 20, height: 20)
+			x += 20 + 2
 		}
 		if !grip.isHidden {
+			let size: CGFloat = 16
+			let y = ((bounds.height - size) / 2).rounded()
 			grip.frame = CGRect(x: x, y: y, width: size, height: size)
 			x += size + 4
 		}
@@ -254,6 +271,7 @@ final class RiftPaneHeaderView: RiftFlippedView, NSTextFieldDelegate {
 	}
 
 	override func draw(_ dirtyRect: NSRect) {
+		guard style == .bar else { return }
 		NSColor.windowBackgroundColor.setFill()
 		bounds.fill()
 		if isFocused {
@@ -287,6 +305,12 @@ final class RiftPaneHeaderView: RiftFlippedView, NSTextFieldDelegate {
 		headerTrackingArea = area
 	}
 
-	override func mouseEntered(with event: NSEvent) { onPointerRegionChange?() }
-	override func mouseExited(with event: NSEvent) { onPointerRegionChange?() }
+	override func mouseEntered(with event: NSEvent) {
+		isPointerOver = true
+		onPointerRegionChange?()
+	}
+	override func mouseExited(with event: NSEvent) {
+		isPointerOver = false
+		onPointerRegionChange?()
+	}
 }

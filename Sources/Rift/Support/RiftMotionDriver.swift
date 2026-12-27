@@ -30,7 +30,10 @@ final class RiftMotionDriver: NSObject {
 	) {
 		cancel(key, finishing: false)
 		apply(0)
-		guard duration > 0, let view, view.window != nil else {
+		// The display link of a window that can't be seen never fires, and the end would never come.
+		guard duration > 0, let view, let window = view.window,
+			window.occlusionState.contains(.visible)
+		else {
 			apply(max(duration, 0))
 			completion?()
 			return

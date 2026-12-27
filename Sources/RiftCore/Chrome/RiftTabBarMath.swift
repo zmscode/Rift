@@ -137,12 +137,72 @@ public enum RiftTabBarMath {
 	}
 }
 
+/// How the tabs of a bar stand in it.
+public enum RiftTabShape: Hashable, Sendable {
+	/// Capsules on a track.
+	case capsule
+	/// Tabs that stand on the bottom edge of the bar. The selected one runs into what is under it.
+	case attached(RiftAttachedTabs = RiftAttachedTabs())
+
+	public var attachedTabs: RiftAttachedTabs? {
+		if case .attached(let tabs) = self { tabs } else { nil }
+	}
+}
+
+/// The sizes of tabs that stand on the bottom edge of their bar.
+public struct RiftAttachedTabs: Hashable, Sendable {
+	/// The widest a tab grows, and the narrowest it shrinks before the bar scrolls.
+	public var maximumWidth: CGFloat = 200
+	public var minimumWidth: CGFloat = 72
+	public var gap: CGFloat = 2
+	/// From the top of the bar to the tabs.
+	public var topInset: CGFloat = 7
+	/// How round the selected tab's upper corners are.
+	public var cornerRadius: CGFloat = 8
+	/// How far its sides curve out at the foot.
+	public var footRadius: CGFloat = 6
+	/// The new-tab button, which follows the last tab.
+	public var buttonSize: CGFloat = 26
+	/// What is left under a tab's title and highlight, which would look too low without it.
+	public var lift: CGFloat = 1
+
+	public init() {}
+
+	/// The outline of the selected tab, in a rectangle that is wider by the feet (y down). It starts
+	/// at the end of the left foot and ends at that of the right one, `rise` above the lower edge.
+	public func outline(in size: CGSize, inset: CGFloat = 0, rise: CGFloat = 0) -> CGPath {
+		let foot = min(footRadius, size.height / 2)
+		let left = foot + inset
+		let right = size.width - foot - inset
+		let radius = max(0, min(cornerRadius, (right - left) / 2, size.height / 2) - inset)
+		let bottom = size.height - rise
+		let path = CGMutablePath()
+		path.move(to: CGPoint(x: 0, y: bottom))
+		path.addArc(
+			tangent1End: CGPoint(x: left, y: bottom), tangent2End: CGPoint(x: left, y: inset),
+			radius: left)
+		path.addArc(
+			tangent1End: CGPoint(x: left, y: inset), tangent2End: CGPoint(x: right, y: inset),
+			radius: radius)
+		path.addArc(
+			tangent1End: CGPoint(x: right, y: inset), tangent2End: CGPoint(x: right, y: bottom),
+			radius: radius)
+		path.addArc(
+			tangent1End: CGPoint(x: right, y: bottom),
+			tangent2End: CGPoint(x: size.width, y: bottom), radius: left)
+		path.addLine(to: CGPoint(x: size.width, y: bottom))
+		return path
+	}
+}
+
 /// Where a tab bar's pieces go.
 public struct RiftTabBarLayout: Equatable, Sendable {
 	/// The new-tab button, or `nil` when the bar has none.
 	public var newTabButtonFrame: CGRect?
 	/// The strip the tabs scroll in.
 	public var trackFrame: CGRect
+	/// What can be seen of the tabs: the strip, and room for what sticks out of them.
+	public var clipFrame: CGRect
 	public var tabWidth: CGFloat
 	/// Each tab's frame in the bar, scrolled.
 	public var tabFrames: [CGRect]
@@ -158,11 +218,18 @@ public struct RiftTabBarLayout: Equatable, Sendable {
 	///   - showsNewTabButton: a 34pt (32 compact) button after the track.
 	///   - fills: tabs share all the room instead of stopping at 240pt.
 	///   - heldTabWidth: keep this tab width (while the pointer stays after closing a tab).
+	///   - shape: attached tabs have sizes of their own, which `density` and `fills` don't change.
 	public static func resolve(
 		bounds: CGRect, count: Int, density: RiftChromeDensity, leadingInset: CGFloat = 0,
 		trailingInset: CGFloat = 0, showsNewTabButton: Bool = true, fills: Bool = false,
-		scrollOffset: CGFloat = 0, heldTabWidth: CGFloat? = nil
+		scrollOffset: CGFloat = 0, heldTabWidth: CGFloat? = nil, shape: RiftTabShape = .capsule
 	) -> RiftTabBarLayout {
+		if let tabs = shape.attachedTabs {
+			return resolve(
+				tabs, bounds: bounds, count: count, leadingInset: leadingInset,
+				trailingInset: trailingInset, showsNewTabButton: showsNewTabButton,
+				scrollOffset: scrollOffset, heldTabWidth: heldTabWidth)
+		}
 		let button = RiftTabBarMath.buttonSize(density: density, tabCount: count)
 		let spacing = RiftTabBarMath.spacing(density: density)
 		let midY = bounds.midY
@@ -187,8 +254,45 @@ public struct RiftTabBarLayout: Equatable, Sendable {
 			leading: track.minX - offset, width: width, count: count,
 			midY: midY, height: height)
 		return RiftTabBarLayout(
-			newTabButtonFrame: buttonFrame, trackFrame: track, tabWidth: width, tabFrames: frames,
+			newTabButtonFrame: buttonFrame, trackFrame: track,
+			clipFrame: track.insetBy(dx: -2, dy: -4), tabWidth: width, tabFrames: frames,
 			scrollOffset: offset, maximumScrollOffset: maximum)
+	}
+
+	private static func resolve(
+		_ tabs: RiftAttachedTabs, bounds: CGRect, count: Int, leadingInset: CGFloat,
+		trailingInset: CGFloat, showsNewTabButton: Bool, scrollOffset: CGFloat,
+		heldTabWidth: CGFloat?
+	) -> RiftTabBarLayout {
+		let top = min(tabs.topInset, bounds.height)
+		let leading = bounds.minX + leadingInset + tabs.footRadius
+		let trailing =
+			bounds.maxX - trailingInset - tabs.footRadius
+			- (showsNewTabButton ? tabs.buttonSize + 2 : 0)
+		let track = CGRect(
+			x: leading, y: bounds.minY + top, width: max(0, trailing - leading),
+			height: bounds.height - top)
+		let gaps = CGFloat(max(count - 1, 0)) * tabs.gap
+		let shared = count > 0 ? (track.width - gaps) / CGFloat(count) : tabs.maximumWidth
+		let fitted = max(tabs.minimumWidth, min(shared, tabs.maximumWidth)).rounded(.down)
+		let width = heldTabWidth.map { min($0, fitted) } ?? fitted
+		let content = width * CGFloat(count) + gaps
+		let maximum = max(0, content - track.width)
+		let offset = min(max(scrollOffset, 0), maximum)
+		let frames = (0..<max(count, 0)).map { index in
+			CGRect(
+				x: track.minX - offset + (width + tabs.gap) * CGFloat(index), y: track.minY,
+				width: width, height: track.height)
+		}
+		let end = min(frames.last?.maxX ?? track.minX, track.maxX)
+		let middle = track.midY - tabs.lift
+		let button = CGRect(
+			x: end + tabs.footRadius, y: (middle - tabs.buttonSize / 2).rounded(),
+			width: tabs.buttonSize, height: tabs.buttonSize)
+		return RiftTabBarLayout(
+			newTabButtonFrame: showsNewTabButton ? button : nil, trackFrame: track,
+			clipFrame: track.insetBy(dx: -tabs.footRadius, dy: 0), tabWidth: width,
+			tabFrames: frames, scrollOffset: offset, maximumScrollOffset: maximum)
 	}
 }
 
@@ -209,10 +313,15 @@ public struct RiftTabItemLayout: Equatable, Sendable {
 	///
 	/// `scale` (sidebar rows: the text size over 13) scales the close button and the corner radius,
 	/// each rounded down to whole points; a sidebar row also takes no compact shift.
+	///
+	/// In an attached tab the highlight stays 2pt clear of the edges, and the close button is 20pt.
 	public static func resolve(
 		size: CGSize, density: RiftChromeDensity, showsCloseButton: Bool, hasIcon: Bool = false,
-		vertical: Bool = false, scale: CGFloat = 1
+		vertical: Bool = false, scale: CGFloat = 1, shape: RiftTabShape = .capsule
 	) -> RiftTabItemLayout {
+		if let tabs = shape.attachedTabs, !vertical {
+			return resolve(tabs, size: size, showsCloseButton: showsCloseButton, hasIcon: hasIcon)
+		}
 		let bounds = CGRect(origin: .zero, size: size)
 		let cap = scale == 1 ? RiftTabBarMath.tabCornerRadius : (RiftTabBarMath.tabCornerRadius * scale).rounded(.down)
 		let radius = min(cap, min(size.width, size.height) / 2)
@@ -236,6 +345,27 @@ public struct RiftTabItemLayout: Equatable, Sendable {
 			titleFrame: CGRect(
 				x: titleMinX, y: ((size.height - titleHeight) / 2).rounded(),
 				width: max(0, titleMaxX - titleMinX), height: titleHeight))
+	}
+
+	private static func resolve(
+		_ tabs: RiftAttachedTabs, size: CGSize, showsCloseButton: Bool, hasIcon: Bool
+	) -> RiftTabItemLayout {
+		let middle = size.height / 2 - tabs.lift
+		func centred(x: CGFloat, width: CGFloat, height: CGFloat) -> CGRect {
+			CGRect(x: x, y: (middle - height / 2).rounded(), width: max(0, width), height: height)
+		}
+		let highlight = max(0, size.height - 2 * (2 + tabs.lift))
+		let close = centred(x: size.width - 6 - 20, width: 20, height: 20)
+		let icon = hasIcon ? centred(x: 10, width: 16, height: 16) : nil
+		let title = icon.map { $0.maxX + 5 } ?? 12
+		return RiftTabItemLayout(
+			hoverFrame: centred(x: 2, width: size.width - 4, height: highlight),
+			cornerRadius: max(0, tabs.cornerRadius - 2),
+			dividerFrame: centred(x: -tabs.gap / 2 - 0.5, width: 1, height: 16),
+			closeButtonFrame: close, iconFrame: icon,
+			titleFrame: centred(
+				x: title, width: (showsCloseButton ? close.minX - 4 : size.width - 12) - title,
+				height: 16))
 	}
 }
 
