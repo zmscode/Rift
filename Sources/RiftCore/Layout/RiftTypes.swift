@@ -53,6 +53,15 @@ public enum RiftDropZone: String, Codable, Sendable, Hashable, CaseIterable {
 	case center
 	case left, right, top, bottom
 
+	public init(_ edge: RiftEdge) {
+		switch edge {
+		case .left: self = .left
+		case .right: self = .right
+		case .top: self = .top
+		case .bottom: self = .bottom
+		}
+	}
+
 	/// The edge the dropped pane is placed on, or `nil` for `.center`.
 	public var edge: RiftEdge? {
 		switch self {

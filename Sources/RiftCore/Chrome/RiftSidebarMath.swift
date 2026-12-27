@@ -20,6 +20,15 @@ public enum RiftSidebarSwipe: String, Codable, Sendable, Hashable, CaseIterable 
 	case off
 }
 
+/// Where a sidebar's toggle button is.
+public enum RiftSidebarTogglePlacement: String, Codable, Sendable, Hashable, CaseIterable {
+	/// Beside the window buttons, whether the sidebar is open or folded.
+	case windowButtons
+	/// At the edge of the title row farthest from them. A left sidebar takes it along as it folds,
+	/// up to the window buttons; for a right sidebar that is the edge of the window.
+	case farEdge
+}
+
 /// The numbers behind the sidebar: widths, the window-button room panes keep, the toggle button's
 /// place, the swipe that folds it, and how much the window shrinks when it folds.
 public enum RiftSidebarMath {
@@ -35,6 +44,20 @@ public enum RiftSidebarMath {
 	public static func clampedWidth(_ width: CGFloat, containerWidth: CGFloat) -> CGFloat {
 		let lower = max(width.rounded(), minimumWidth)
 		return min(maximumWidth(containerWidth: containerWidth).rounded(.down), lower)
+	}
+
+	/// The same with limits of its own, which are kept even where there is less room.
+	/// - Parameter contentWidth: what has to be left for the content. Without it that is 40%.
+	public static func clampedWidth(
+		_ width: CGFloat, containerWidth: CGFloat, limits: ClosedRange<CGFloat>,
+		contentWidth: CGFloat? = nil
+	) -> CGFloat {
+		var most = limits.upperBound
+		if containerWidth > 0 {
+			let room = contentWidth.map { containerWidth - $0 } ?? containerWidth * 0.6
+			most = min(most, room.rounded(.down))
+		}
+		return max(limits.lowerBound, min(width.rounded(), most))
 	}
 
 	/// Room pane headers keep at their leading edge for the window buttons (and the toggle).
@@ -80,6 +103,33 @@ public enum RiftSidebarMath {
 		let y: CGFloat = compact ? 5 : 11
 		let dx: CGFloat = compact ? -2 : (position == .right ? -1 : 0)
 		return CGRect(x: x + dx, y: y, width: 28, height: 28)
+	}
+
+	/// The toggle's frame at the far edge of a title row `rowHeight` tall (y down), `margin` in.
+	///
+	/// - Parameters:
+	///   - visibleWidth: how much of the sidebar can be seen.
+	///   - windowButtonRoom: where the window buttons and the space after them end.
+	public static func farToggleFrame(
+		position: RiftSidebarPosition, visibleWidth: CGFloat, containerWidth: CGFloat,
+		windowButtonRoom: CGFloat, size: CGFloat, margin: CGFloat, rowHeight: CGFloat
+	) -> CGRect {
+		let x =
+			position == .left
+			? max(windowButtonRoom, visibleWidth - margin - size) : containerWidth - margin - size
+		return CGRect(x: x, y: ((rowHeight - size) / 2).rounded(), width: size, height: size)
+	}
+
+	/// How much of a content edge is under a toggle at the far edge, with `margin` beside it.
+	/// - Parameter visibleWidth: how much of the sidebar can be seen; the content starts there.
+	public static func roomForFarToggle(
+		_ toggle: CGRect, position: RiftSidebarPosition, visibleWidth: CGFloat,
+		containerWidth: CGFloat, margin: CGFloat
+	) -> CGFloat {
+		switch position {
+		case .left: max(0, toggle.maxX + margin - visibleWidth)
+		case .right: max(0, containerWidth - visibleWidth - toggle.minX + margin)
+		}
 	}
 
 	/// The sidebar's title row (49pt, 38pt compact). Sidebar content starts below it.

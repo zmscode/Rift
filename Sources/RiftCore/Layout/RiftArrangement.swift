@@ -36,7 +36,101 @@ extension RiftLayout {
 		return nil
 	}
 
-	/// Moves a divider by `delta` points (positive = toward trailing), honouring minimum sizes.
+	/// Moves dividers the way a drag does: only the panes that touch a divider change size.
+	///
+	/// A split's position is a fraction of its own room, so setting one alone also stretches every
+	/// other divider inside it. This moves those as well, so that they stay where they are. A pane
+	/// that is as small as it can be hands on the rest to the one behind it.
+	public func movingDividers(
+		_ updates: [RiftDividerUpdate], in rect: CGRect, metrics: RiftMetrics = RiftMetrics()
+	) -> RiftLayout {
+		updates.reduce(self) { layout, update in
+			guard update.position.isFinite,
+				let divider = layout.geometry(in: rect, metrics: metrics).divider(update.splitID),
+				divider.available > 0
+			else { return layout }
+			let range = RiftDividerMath.lengthRange(
+				available: divider.available, minLeading: divider.minLeading,
+				minTrailing: divider.minTrailing)
+			let (old, available, axis) = (divider.leadingLength, divider.available, divider.axis)
+			let new = min(
+				max(CGFloat(update.position) * available, range.lowerBound), range.upperBound)
+			return layout.replacing(.split(update.splitID)) { node in
+				guard case .split(var split) = node else { return node }
+				split.first = split.first.resized(
+					along: axis, from: old, to: new, atEnd: true, metrics: metrics)
+				split.second = split.second.resized(
+					along: axis, from: available - old, to: available - new, atEnd: false,
+					metrics: metrics)
+				// Exactly what was asked for where that fits, so that half stays half.
+				split.position =
+					range.contains(CGFloat(update.position) * available)
+					? min(max(update.position, 0), 1) : Double(new / available)
+				return .split(split)
+			} ?? layout
+		}
+	}
+
+	/// This subtree with another length along `axis`, taken from or given to the panes at its end, or
+	/// at its start.
+	private func resized(
+		along axis: RiftAxis, from old: CGFloat, to new: CGFloat, atEnd: Bool, metrics: RiftMetrics
+	) -> RiftLayout {
+		guard old != new, case .split(var split) = self else { return self }
+		var (first, second) = ((old: old, new: new), (old: old, new: new))
+		if split.axis == axis {
+			let (before, after) = (
+				old - metrics.dividerThickness, new - metrics.dividerThickness
+			)
+			guard before > 0, after > 0 else { return self }
+			let minFirst = split.first.minimumLength(along: axis, metrics: metrics)
+			let minSecond = split.second.minimumLength(along: axis, metrics: metrics)
+			first.old = RiftDividerMath.leadingLength(
+				position: split.position, available: before, minLeading: minFirst,
+				minTrailing: minSecond, displayScale: metrics.displayScale)
+			second.old = before - first.old
+			let range = RiftDividerMath.lengthRange(
+				available: after, minLeading: minFirst, minTrailing: minSecond)
+			let wanted = atEnd ? first.old : after - second.old
+			first.new = min(max(wanted, range.lowerBound), range.upperBound)
+			second.new = after - first.new
+			split.position = Double(first.new / after)
+		}
+		split.first = split.first.resized(
+			along: axis, from: first.old, to: first.new, atEnd: atEnd, metrics: metrics)
+		split.second = split.second.resized(
+			along: axis, from: second.old, to: second.new, atEnd: atEnd, metrics: metrics)
+		return .split(split)
+	}
+
+	/// The splits whose dividers are elsewhere in `other`, as a fraction of their room.
+	public func movedSplitIDs(from other: RiftLayout) -> Set<UUID> {
+		Set(splitIDs.filter { position(ofSplit: $0) != other.position(ofSplit: $0) })
+	}
+
+	/// The share of the whole that a pane gets when it is put along all of `edge`: as much as each of
+	/// the others there would have if they were equal.
+	public func share(along edge: RiftEdge) -> CGFloat {
+		1 / CGFloat(weight(along: edge.axis) + 1)
+	}
+
+	/// Puts `pane`, which may be in the layout already, along all of `edge`, past every other pane.
+	public func movingAcross(_ pane: PaneID, edge: RiftEdge) -> RiftLayout? {
+		var (rest, splitID) = (self, UUID())
+		if contains(pane) {
+			guard let removal = removing(.pane(pane)), let remaining = removal.remaining else {
+				return nil
+			}
+			(rest, splitID) = (remaining, removal.collapsedSplitID ?? splitID)
+		}
+		let share = Double(rest.share(along: edge))
+		return rest.wrapping(
+			.pane(pane), edge: edge, splitID: splitID,
+			position: edge.isLeading ? share : 1 - share)
+	}
+
+	/// Moves a divider by `delta` points (positive = toward trailing), honouring minimum sizes. Only
+	/// the panes that touch it change size.
 	public func movingDivider(
 		_ splitID: UUID,
 		by delta: CGFloat,
@@ -52,7 +146,9 @@ extension RiftLayout {
 			available: divider.available, minLeading: divider.minLeading,
 			minTrailing: divider.minTrailing)
 		let lead = min(max(divider.leadingLength + delta, range.lowerBound), range.upperBound)
-		return settingPosition(Double(lead / divider.available), ofSplit: splitID)
+		return movingDividers(
+			[RiftDividerUpdate(splitID: splitID, position: Double(lead / divider.available))],
+			in: rect, metrics: metrics)
 	}
 
 	/// Grows `pane` toward `direction` by `points`, by moving the nearest divider on that side.

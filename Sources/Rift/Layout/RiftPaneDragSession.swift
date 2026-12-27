@@ -96,6 +96,8 @@ final class RiftPaneDragSession<PaneID: Hashable & Sendable> {
 			else { continue }
 			let point = view.convert(window.convertPoint(fromScreen: screenPoint), from: nil)
 			if view.bounds.contains(point) {
+				// A pane is already where its own tabs are.
+				if source.hasView(view, in: pane) { return nil }
 				return view.paneDragMoved(to: point, pane: AnyHashable(pane)) ? view : nil
 			}
 		}

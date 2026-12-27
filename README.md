@@ -11,7 +11,7 @@ Use it from SwiftUI (`RiftLayoutView`): your app owns the layout, focus and zoom
 - **Layout tree:** `RiftLayout` is an immutable, Codable binary tree of panes and splits.
 - **Splitting:** split one pane, or the full width or height of the whole layout.
 - **Dividers:** drag to resize, with snapping to the centre, minimum pane sizes and a resize cursor. Dragging where two dividers cross moves both; double-clicking centres one.
-- **Pane drag and drop:** drag a pane by its corner handle (or its header) onto an edge of another pane to move it there, or onto the centre to swap. Panes can move between views with the same `groupIdentifier`, and dropping one outside every window tears it out (`onTearOut`).
+- **Pane drag and drop:** drag a pane by its header, or by its corner handle when it has none, onto an edge of another pane to move it there, or onto the centre to swap. Panes can move between views with the same `groupIdentifier`, and dropping one outside every window tears it out (`onTearOut`).
 - **Commands:** split, close, focus by direction, resize, swap with a neighbour, balance (with an auto-balance mode) and zoom one pane to fill the view.
 - **Focus:** click to focus, optional focus-follows-mouse, a gradient focus border in any colour or a preset, and optional dimming of unfocused panes (`inactivePaneFade`).
 - **Motion:** layout changes animate on a spring. New panes pop in or grow from the edge they were split from (`paneTransition`), and a change that interrupts another carries on from where the panes are. Animations are skipped with Reduce Motion on.
@@ -20,7 +20,7 @@ Use it from SwiftUI (`RiftLayoutView`): your app owns the layout, focus and zoom
 **Panes**
 
 - **Top strip (default):** an invisible strip along each pane's top. Its corner drags the pane, the rest moves the window on panes along the window's top, and a right-click opens the pane's menu.
-- **Header bars:** `showsPaneHeaders = true` gives each pane a title bar with a close button, your own icon buttons (`paneActions`), a menu (`paneMenu`) and rename-in-place (`onRenamePane`).
+- **Header bars:** `showsPaneHeaders = true` gives each pane a title bar with a close button, your own icon buttons (`paneActions`), a menu (`paneMenu`) and rename-in-place with a double-click on the title (`onRenamePane`, or `paneRenamer` for panes whose content can change meanwhile).
 - **Pane context:** content is told whether it is focused and hovered, and through `presentation` whether the layout has settled, the zoom fraction, its sizes and where to put a title so it clears the window buttons. Each value is observed on its own, so content is rebuilt only for the values it reads.
 - **Closing busy panes:** give `paneActivity` a phrase for busy panes and closing them asks first.
 - **Surfaces:** `configuration.paneSurface` and `windowSurface` draw behind panes and the layout. `RiftPaneSurfaces.modern(_:)` gives glass cards (comfortable) or touching panes with hairlines (compact); adopt `RiftPaneSurfaceProviding` for your own.

@@ -152,7 +152,12 @@ public struct RiftTabSurfaces: Hashable, Sendable {
 		func looks(_ white: CGFloat) -> Looks {
 			var selection = RiftSurfaceStyle()
 			selection.fill = RiftSurfaceFill(color: .textBackgroundColor, role: .canvas)
-			selection.strokes = [RiftSurfaceStroke(color: .separatorColor, role: .stroke)]
+			// About what a separator comes to. It is solid, as a theme's own colour takes its alpha.
+			let line = white == 0 ? 0.85 : 0.24
+			selection.strokes = [
+				RiftSurfaceStroke(
+					color: NSColor(srgbRed: line, green: line, blue: line, alpha: 1), role: .stroke)
+			]
 			var hover = RiftSurfaceStyle()
 			hover.fill = RiftSurfaceFill(
 				color: NSColor(srgbRed: white, green: white, blue: white, alpha: 0.07),

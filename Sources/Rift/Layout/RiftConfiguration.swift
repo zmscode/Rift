@@ -34,8 +34,11 @@ public enum RiftHeaderDragBehavior: Sendable, Equatable {
 	case automatic
 	/// Always move the pane (rearrange the layout).
 	case movePane
-	/// Always move the window. Panes are moved with the header's grip, or by Option-dragging the header.
+	/// Always move the window. Panes are moved by Option-dragging the header.
 	case moveWindow
+	/// Move the pane, or the window while there is no other pane to be seen. With several panes,
+	/// Option-dragging moves the window.
+	case movePaneOrWindow
 }
 
 /// How the header bar of a pane looks.
@@ -85,6 +88,9 @@ public struct RiftConfiguration: Equatable {
 	// Dividers
 	public var showsDividerLines = true
 	public var dividerColor: NSColor = .separatorColor
+	/// With a `theme`, draw divider lines in its text colour, as faint as `dividerColor`. When off,
+	/// they are drawn in `dividerColor` as it is.
+	public var dividersTakeThemeColor = true
 	/// How divider lines blend with what is behind them.
 	public var dividerBlendMode: RiftDividerBlendMode = .normal
 	public var allowsDividerDragging = true
@@ -105,6 +111,17 @@ public struct RiftConfiguration: Equatable {
 	public var headerHeight: CGFloat = 28
 	/// How header bars look.
 	public var headerStyle: RiftPaneHeaderStyle = .bar
+	public var headerTitleFont: NSFont = .systemFont(ofSize: 11, weight: .medium)
+	/// Whether plain headers have the title in the middle, rather than after the leading buttons.
+	public var headerTitleIsCentered = true
+	/// The size of the buttons in header bars, and of the symbols on them.
+	public var headerButtonSize: CGFloat = 20
+	public var headerSymbolSize: CGFloat = 11
+	/// How round what shows behind those is while the pointer is over one. `nil` makes it a circle.
+	public var headerButtonCornerRadius: CGFloat?
+	/// The height of a view of the app's own above each pane's header, such as a tab bar (see
+	/// `RiftView.makePaneTopBar`). 0 leaves it out.
+	public var topBarHeight: CGFloat = 0
 	/// Space kept above pane content when headers are off (like a terminal's top padding).
 	/// The invisible top strip still sits over it. 0 lets content reach the top edge.
 	public var headerlessTopInset: CGFloat = 0
@@ -167,6 +184,9 @@ public struct RiftConfiguration: Equatable {
 	public var allowsCenterDrop = true
 	/// Preferred width of the edge bands that split a pane on drop.
 	public var dropBand: CGFloat = 80
+	/// How close to an edge of the whole layout a drop goes along all of it, past every pane, rather
+	/// than beside the one that is there. 0 turns that off.
+	public var outerDropBand: CGFloat = 28
 	public var dropIndicatorInset: CGFloat = 4
 	public var dropIndicatorCornerRadius: CGFloat = 8
 	/// `nil` uses the system accent color.

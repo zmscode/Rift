@@ -16,5 +16,6 @@ let package = Package(
 		.target(name: "Rift", dependencies: ["RiftCore"]),
 		.executableTarget(name: "RiftDemo", dependencies: ["Rift"], exclude: ["Themes"]),
 		.testTarget(name: "RiftCoreTests", dependencies: ["RiftCore"]),
+		.testTarget(name: "RiftTests", dependencies: ["Rift"]),
 	]
 )

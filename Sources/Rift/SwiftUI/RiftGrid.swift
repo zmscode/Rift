@@ -227,7 +227,7 @@ public struct RiftGrid<ID: Hashable, Content: View>: NSViewRepresentable {
 	public func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context)
 		-> CGSize?
 	{
-		guard let width = proposal.width, let height = proposal.height else { return nil }
-		return CGSize(width: width, height: height)
+		// Never nil, which would mean measuring after all, as when only one length is asked for.
+		return proposal.replacingUnspecifiedDimensions()
 	}
 }

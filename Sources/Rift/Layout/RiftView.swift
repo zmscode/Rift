@@ -31,8 +31,22 @@ open class RiftView<PaneID: Hashable & Sendable>: NSView, RiftDividerLinesHost {
 	/// Panes can be dragged only between views that share this identifier.
 	public var groupIdentifier = "rift.default"
 
+	/// Takes something of the app's own that is dropped on a pane (see `RiftItemDrag`): at one of
+	/// its edges, to go beside it, or in the middle, to go into it. Without a pane it goes along all
+	/// of that edge of the layout, or into an empty one.
+	/// Returns whether it was taken.
+	public var onItemDrop: ((NSPasteboard, PaneID?, RiftDropZone) -> Bool)? {
+		didSet { itemDragChanged() }
+	}
+	/// What can be dropped there.
+	public var itemTypes: [NSPasteboard.PasteboardType] = [.fileURL]
+	private var itemDropView: RiftItemDropView?
+
 	/// Creates the content view for a pane the first time it appears.
 	public var makePaneView: (PaneID) -> NSView
+	/// Creates a view to go above a pane's header, given its content view, when it first appears.
+	/// It is as tall as `RiftConfiguration.topBarHeight`.
+	public var makePaneTopBar: ((PaneID, NSView) -> NSView?)?
 	/// What a busy pane is doing, as a short phrase ("is still working"). Closing busy panes
 	/// (with `close` or `closeOthers`) first shows a confirmation card listing them. `nil`, or
 	/// `nil` for every pane, closes straight away.
@@ -48,9 +62,12 @@ open class RiftView<PaneID: Hashable & Sendable>: NSView, RiftDividerLinesHost {
 	}
 	/// The menu shown on a right-click in a pane's header or top strip.
 	public var paneMenu: ((PaneID) -> NSMenu?)? { didSet { refreshHeaderExtras() } }
-	/// Renaming: clicking the title of the focused pane (in a window that has been key for a
-	/// moment, and without dragging) edits it in place, and Return calls this.
+	/// Renaming: a double-click on a pane's title edits it in place, and Return calls this.
 	public var onRenamePane: ((PaneID, String) -> Void)?
+	/// The same for panes that can show something else before the new name has been typed, such as
+	/// another tab. This is asked when editing starts, and gives what then takes the name, or `nil`
+	/// if the title can't be edited. It is used instead of `onRenamePane`.
+	public var paneRenamer: ((PaneID) -> ((String) -> Void)?)?
 	/// The pane under the pointer (`nil` when it is over none, or over a floating layer above).
 	public private(set) var hoveredPane: PaneID? {
 		didSet { if hoveredPane != oldValue { onHoverChange?(hoveredPane) } }
@@ -59,6 +76,8 @@ open class RiftView<PaneID: Hashable & Sendable>: NSView, RiftDividerLinesHost {
 	public var onHoverChange: ((PaneID?) -> Void)?
 	/// Title shown in the pane header. Defaults to the pane ID's description.
 	public var paneTitle: ((PaneID) -> String)? { didSet { refreshTitles() } }
+	/// What comes before a pane's title in a plain header, such as the folders something is in.
+	public var panePath: ((PaneID) -> String?)? { didSet { refreshTitles() } }
 
 	// MARK: Callbacks
 
@@ -96,6 +115,7 @@ open class RiftView<PaneID: Hashable & Sendable>: NSView, RiftDividerLinesHost {
 	private var borderPane: PaneID?
 	private var borderGlides = false
 	private var keyObservers: [NSObjectProtocol] = []
+	private var keyboardObserver: NSKeyValueObservation?
 	private var pinch = RiftPinchRecognizer()
 	private var presentations: [PaneID: RiftPanePresentation] = [:]
 	private var presentationObservers: [PaneID: [RiftWeakPresentationObserver]] = [:]
@@ -124,6 +144,9 @@ open class RiftView<PaneID: Hashable & Sendable>: NSView, RiftDividerLinesHost {
 	private var pendingContent: [PaneID: NSView] = [:]
 	private var placedDividers = Set<UUID>()
 	private var dividerDrag: RiftDividerDrag?
+	/// The layout as it was when the drag began, and the size it had.
+	private var dividerDragStart: RiftLayout<PaneID>?
+	private var dividerDragBounds = CGRect.zero
 	private var dividerCursor: NSCursor?
 	private var dividerElements: [UUID: RiftDividerAccessibilityElement] = [:]
 	private let dropIndicator = RiftDropIndicatorView()
@@ -252,6 +275,7 @@ open class RiftView<PaneID: Hashable & Sendable>: NSView, RiftDividerLinesHost {
 		for id in paneLayout?.paneIDs ?? [] where containers[id] == nil {
 			let content = pendingContent.removeValue(forKey: id) ?? makePaneView(id)
 			let container = RiftPaneContainerView(content: content)
+			container.topBar = makePaneTopBar?(id, content)
 			configure(container, for: id)
 			addSubview(container, positioned: .below, relativeTo: departingFocusOverlay)
 			containers[id] = container
@@ -262,11 +286,9 @@ open class RiftView<PaneID: Hashable & Sendable>: NSView, RiftDividerLinesHost {
 
 	private func configure(_ container: RiftPaneContainerView, for id: PaneID) {
 		container.header.title = title(for: id)
+		container.header.path = panePath?(id) ?? ""
 		container.header.onMouseDown = { [weak self, weak header = container.header] event in
 			self?.headerMouseDown(id, event, header: header)
-		}
-		container.header.onGripMouseDown = { [weak self] event in
-			self?.trackPaneDrag(id, startingWith: event)
 		}
 		container.header.onClose = { [weak self] in self?.close(id) }
 		container.header.menuProvider = { [weak self] in self?.paneMenu?(id) }
@@ -291,10 +313,16 @@ open class RiftView<PaneID: Hashable & Sendable>: NSView, RiftDividerLinesHost {
 
 	private func applyConfiguration(to container: RiftPaneContainerView) {
 		container.showsHeader = configuration.showsPaneHeaders
+		container.topBarHeight = configuration.topBarHeight
 		container.headerHeight = configuration.headerHeight
 		container.headerlessTopInset = configuration.headerlessTopInset
 		container.header.showsCloseButton = configuration.showsCloseButtons
-		container.header.style = configuration.headerStyle
+		container.header.look = RiftPaneHeaderLook(
+			style: configuration.headerStyle, titleFont: configuration.headerTitleFont,
+			buttonSize: configuration.headerButtonSize, symbolSize: configuration.headerSymbolSize,
+			buttonCornerRadius: configuration.headerButtonCornerRadius,
+			titleIsCentered: configuration.headerTitleIsCentered,
+			theme: configuration.headerStyle == .plain ? configuration.theme : nil)
 		container.cornerRadius = configuration.paneCornerRadius
 		container.border.isEnabled = false  // drawn by focusOverlay
 		applySurface(to: container)
@@ -401,7 +429,10 @@ open class RiftView<PaneID: Hashable & Sendable>: NSView, RiftDividerLinesHost {
 	private func title(for id: PaneID) -> String { paneTitle?(id) ?? String(describing: id) }
 
 	private func refreshTitles() {
-		for (id, container) in containers { container.header.title = title(for: id) }
+		for (id, container) in containers {
+			container.header.title = title(for: id)
+			container.header.path = panePath?(id) ?? ""
+		}
 		accessibilityNeedsRebuild()
 	}
 
@@ -666,6 +697,25 @@ open class RiftView<PaneID: Hashable & Sendable>: NSView, RiftDividerLinesHost {
 
 	open override func setFrameSize(_ newSize: NSSize) {
 		super.setFrameSize(newSize)
+		// A layout in a background tab would lay out all its content at every step of a resize,
+		// for nobody to see. Once it is back it does so for the size it then has.
+		guard !isHiddenOrHasHiddenAncestor else {
+			missedResize = true
+			return
+		}
+		layOutForSize()
+	}
+
+	private var missedResize = false
+
+	open override func viewDidUnhide() {
+		super.viewDidUnhide()
+		guard missedResize else { return }
+		missedResize = false
+		layOutForSize()
+	}
+
+	private func layOutForSize() {
 		layoutFloating()
 		placeContainers(animated: false, added: [])
 		accessibilityNeedsRebuild()
@@ -878,7 +928,7 @@ open class RiftView<PaneID: Hashable & Sendable>: NSView, RiftDividerLinesHost {
 				id, toward: direction, by: amount, in: bounds, metrics: metrics),
 			next != layout
 		else { return false }
-		placedDividers.insert(splitID)
+		placedDividers.formUnion(next.movedSplitIDs(from: layout))
 		commit(next, reason: .resize, animated: true)
 		return true
 	}
@@ -959,13 +1009,15 @@ open class RiftView<PaneID: Hashable & Sendable>: NSView, RiftDividerLinesHost {
 		onZoomChange?(target)
 	}
 
-	/// Adds a pane whose content view already exists (for example one torn out of another view).
+	/// Adds a pane whose content view already exists (for example one torn out of another view): beside
+	/// `target`, or `across` all of an edge of the layout.
 	@discardableResult
 	public func adopt(
 		_ pane: PaneID,
 		content: NSView,
 		beside target: PaneID? = nil,
 		edge: RiftEdge = .right,
+		across: Bool = false,
 		reason: RiftChangeReason = .transferIn
 	) -> Bool {
 		let next: RiftLayout<PaneID>
@@ -974,7 +1026,11 @@ open class RiftView<PaneID: Hashable & Sendable>: NSView, RiftDividerLinesHost {
 			let anchor =
 				target.flatMap { layout.contains($0) ? $0 : nil } ?? focusedStorage
 				?? layout.lastPaneID
-			guard let split = layout.splitting(anchor, with: pane, edge: edge) else { return false }
+			guard
+				let split = across
+					? layout.movingAcross(pane, edge: edge)
+					: layout.splitting(anchor, with: pane, edge: edge)
+			else { return false }
 			next = split
 		} else {
 			next = .pane(pane)
@@ -1017,14 +1073,26 @@ open class RiftView<PaneID: Hashable & Sendable>: NSView, RiftDividerLinesHost {
 		if changed, notify { onFocusChange?(target) }
 	}
 
+	/// What in a pane's content is to have the keyboard. A view that hosts SwiftUI may accept it
+	/// too, but does nothing with it, so what is inside comes first.
 	private func firstResponderCandidate(in view: NSView) -> NSView? {
-		var queue = [view]
+		var queue = view.subviews
 		while !queue.isEmpty {
 			let next = queue.removeFirst()
+			if next.isHidden { continue }
 			if next.acceptsFirstResponder { return next }
 			queue.append(contentsOf: next.subviews)
 		}
-		return nil
+		return view.acceptsFirstResponder ? view : nil
+	}
+
+	/// The focus follows the keyboard when that goes to another pane by itself, as with Tab.
+	private func followKeyboard() {
+		guard !isHiddenOrHasHiddenAncestor, let view = window?.firstResponder as? NSView,
+			let pane = containers.first(where: { view.isDescendant(of: $0.value) })?.key,
+			pane != focusedStorage
+		else { return }
+		setFocus(pane, notify: true, makeFirstResponder: false)
 	}
 
 	private func updateFocusAppearance() {
@@ -1100,7 +1168,8 @@ open class RiftView<PaneID: Hashable & Sendable>: NSView, RiftDividerLinesHost {
 		let top =
 			configuration.showsPaneHeaders
 			? configuration.headerHeight : configuration.headerlessTopInset
-		return CGSize(width: frame.width, height: max(0, frame.height - top))
+		return CGSize(
+			width: frame.width, height: max(0, frame.height - top - configuration.topBarHeight))
 	}
 
 	/// Also tells `observer` about `pane`'s presentation changes (held weakly).
@@ -1211,9 +1280,12 @@ open class RiftView<PaneID: Hashable & Sendable>: NSView, RiftDividerLinesHost {
 		configuration.theme.map { RiftColorPalette(theme: $0) } ?? configuration.colorPalette
 	}
 
-	/// Divider lines take the theme's text colour at the configured colour's opacity.
+	/// Divider lines take the theme's text colour at the configured colour's opacity, unless the
+	/// configured colour is to be used as it is.
 	private var themedDividerColor: NSColor {
-		guard let theme = configuration.theme else { return configuration.dividerColor }
+		guard let theme = configuration.theme, configuration.dividersTakeThemeColor else {
+			return configuration.dividerColor
+		}
 		let base = configuration.dividerColor
 		return NSColor(name: nil) { appearance in
 			var alpha: CGFloat = 1
@@ -1273,6 +1345,9 @@ open class RiftView<PaneID: Hashable & Sendable>: NSView, RiftDividerLinesHost {
 
 	open override func viewDidMoveToWindow() {
 		super.viewDidMoveToWindow()
+		if window != nil, let chrome = RiftSidebarContainerView.chrome(around: self) {
+			riftSidebarChromeDidChange(chrome)
+		}
 		if let monitor = cursorMonitor {
 			NSEvent.removeMonitor(monitor)
 			cursorMonitor = nil
@@ -1280,6 +1355,9 @@ open class RiftView<PaneID: Hashable & Sendable>: NSView, RiftDividerLinesHost {
 		if let monitor = mouseMonitor {
 			NSEvent.removeMonitor(monitor)
 			mouseMonitor = nil
+		}
+		keyboardObserver = window?.observe(\.firstResponder) { [weak self] _, _ in
+			MainActor.assumeIsolated { self?.followKeyboard() }
 		}
 		guard window != nil else {
 			containerAnimationDepth = 0
@@ -1406,7 +1484,8 @@ open class RiftView<PaneID: Hashable & Sendable>: NSView, RiftDividerLinesHost {
 	private func containerAnimationWillBegin(
 		object: ObjectIdentifier?, widthChange: Double?, contentWidth: Double?
 	) {
-		guard isOwnWindow(object), let widthChange, let layout = paneLayout,
+		guard isOwnWindow(object), !isHiddenOrHasHiddenAncestor, let widthChange,
+			let layout = paneLayout,
 			let target = RiftContainerAnimationMath.targetLayoutSize(
 				layoutSize: bounds.size, contentWidth: contentWidth.map { CGFloat($0) },
 				widthChange: CGFloat(widthChange))
@@ -1440,6 +1519,10 @@ open class RiftView<PaneID: Hashable & Sendable>: NSView, RiftDividerLinesHost {
 		guard isOwnWindow(object), containerAnimationPaneSizes != nil else { return }
 		containerAnimationPaneSizes = nil
 		for container in containers.values { container.containerPinnedSize = nil }
+		guard !isHiddenOrHasHiddenAncestor else {
+			missedResize = true
+			return
+		}
 		placeContainers(animated: false, added: [])
 	}
 
@@ -1462,11 +1545,14 @@ open class RiftView<PaneID: Hashable & Sendable>: NSView, RiftDividerLinesHost {
 		headlessWindow != nil && window?.styleMask.contains(.fullScreen) == false
 	}
 
-	private var headerMovesWindow: Bool {
+	/// Whether dragging a header moves the window rather than the pane.
+	func headerMovesWindow(withOption hasOption: Bool) -> Bool {
 		switch configuration.headerDragBehavior {
-		case .automatic: isHeadlessActive
+		case .automatic: isHeadlessActive && !hasOption
 		case .movePane: false
-		case .moveWindow: true
+		case .moveWindow: !hasOption
+		case .movePaneOrWindow:
+			hasOption || zoomedPane != nil || (paneLayout?.paneIDs.count ?? 0) < 2
 		}
 	}
 
@@ -1503,14 +1589,14 @@ open class RiftView<PaneID: Hashable & Sendable>: NSView, RiftDividerLinesHost {
 			atWindowTop = convert(bounds, to: nil).maxY >= contentHeight - 1
 			buttons = headlessWindow?.buttonGroupFrame.map { convert($0, from: nil) }
 		}
-		let showsGrip =
-			headerMovesWindow && configuration.allowsPaneDragging && configuration.showsPaneHeaders
+		// With a view of the app's own above the header, that is what has to keep clear.
+		let hasTopBars = configuration.topBarHeight > 0
 		for (id, container) in containers {
 			guard let frame = frames[id] else { continue }
 			let touchesTop = atWindowTop && frame.minY <= bounds.minY + 0.5
 			container.showsHeader = configuration.showsPaneHeaders
 			container.header.isBare = false
-			container.header.showsGrip = showsGrip
+			container.touchesWindowTop = touchesTop
 			// Distance from the pane's left edge to just past the window buttons, if they sit over it.
 			var clearance: CGFloat = 0
 			var trailingClearance: CGFloat = 0
@@ -1527,8 +1613,8 @@ open class RiftView<PaneID: Hashable & Sendable>: NSView, RiftDividerLinesHost {
 					?? buttons.maxX + configuration.windowButtonSpacing
 				clearance = max(0, reserved - frame.minX)
 			}
-			container.header.leadingInset = max(0, clearance - 6)
-			container.header.trailingInset = trailingClearance
+			container.header.leadingInset = hasTopBars ? 0 : max(0, clearance - 6)
+			container.header.trailingInset = hasTopBars ? 0 : trailingClearance
 			// Pane content lays its own title out in the same room, on the window buttons' line.
 			let row = touchesTop ? buttons.map { 2 * ($0.midY - frame.minY) } : nil
 			let room = (leading: clearance, trailing: trailingClearance, row: row)
@@ -1542,13 +1628,14 @@ open class RiftView<PaneID: Hashable & Sendable>: NSView, RiftDividerLinesHost {
 			// headless window, the rest of it drags the window.
 			container.strip.leadingInset = clearance
 			container.strip.handleWidth = configuration.dragHandleWidth
-			container.strip.allowsPaneDrag = configuration.allowsPaneDragging
+			// The view above the pane does both of these if there is one.
+			container.strip.allowsPaneDrag = configuration.allowsPaneDragging && !hasTopBars
 			container.strip.movesWindow =
-				touchesTop && configuration.headerDragBehavior != .movePane
+				touchesTop && configuration.headerDragBehavior != .movePane && !hasTopBars
 		}
 	}
 
-	/// Locks the window while the pointer is over a visible pane header, and unlocks it otherwise.
+	/// Locks the window while the pointer is over a visible pane header or what is above it, and unlocks it otherwise.
 	/// Recomputed from the real pointer position, so a lock can't leak when exit events are missed
 	/// (they aren't delivered during a drag's tracking loop).
 	func refreshMovementLock() {
@@ -1557,6 +1644,11 @@ open class RiftView<PaneID: Hashable & Sendable>: NSView, RiftDividerLinesHost {
 			let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
 			overHeader = containers.values.contains { container in
 				guard !container.isHidden else { return false }
+				if let bar = container.topBar, !bar.isHidden,
+					container.convert(bar.frame, to: self).contains(point)
+				{
+					return true
+				}
 				if container.showsHeader {
 					return container.convert(container.header.frame, to: self).contains(point)
 				}
@@ -1571,25 +1663,35 @@ open class RiftView<PaneID: Hashable & Sendable>: NSView, RiftDividerLinesHost {
 		}
 	}
 
+	/// A press on a pane's header, or on an empty part of the app's own view above that.
 	private func headerMouseDown(_ pane: PaneID, _ event: NSEvent, header: RiftPaneHeaderView?) {
-		// A click on the focused pane's title, in a window that was already key (not the click
-		// that activated it, nor within a double-click of it), arms a rename.
-		let sinceFirstMouse = header?.firstMouseTimestamp.map { event.timestamp - $0 } ?? .infinity
-		let armsRename =
-			onRenamePane != nil && focusedPane == pane && event.clickCount == 1
-			&& (window?.isKeyWindow ?? false) && NSApp.isActive
-			&& sinceFirstMouse > NSEvent.doubleClickInterval
-			&& (header?.titleContains(windowPoint: event.locationInWindow) ?? false)
-		let start = NSEvent.mouseLocation
-		if headerMovesWindow, !event.modifierFlags.contains(.option) {
+		if event.clickCount == 2, let window {
+			if let header, header.titleContains(windowPoint: event.locationInWindow),
+				let rename = renamer(for: pane)
+			{
+				return header.beginRenaming(commit: rename)
+			}
+			if containers[pane]?.touchesWindowTop == true {
+				return RiftHeadlessWindow.performTitlebarDoubleClick(on: window, event: event)
+			}
+		}
+		if headerMovesWindow(withOption: event.modifierFlags.contains(.option)) {
 			beginWindowDrag(from: pane, with: event)
 		} else {
 			trackPaneDrag(pane, startingWith: event)
 		}
-		// Both of those return once the button is up: a press that didn't move is a click.
-		let end = NSEvent.mouseLocation
-		guard armsRename, hypot(end.x - start.x, end.y - start.y) < 3, let header else { return }
-		header.beginRenaming { [weak self] title in self?.onRenamePane?(pane, title) }
+	}
+
+	/// What takes a new name for what the pane shows now.
+	private func renamer(for pane: PaneID) -> ((String) -> Void)? {
+		if let paneRenamer { return paneRenamer(pane) }
+		guard onRenamePane != nil else { return nil }
+		return { [weak self] in self?.onRenamePane?(pane, $0) }
+	}
+
+	/// Whether a view is in the pane itself or in what is above it.
+	func hasView(_ view: NSView, in pane: PaneID) -> Bool {
+		containers[pane].map(view.isDescendant(of:)) ?? false
 	}
 
 	/// Re-reads every header's actions (after `paneActions` changes).
@@ -1599,6 +1701,7 @@ open class RiftView<PaneID: Hashable & Sendable>: NSView, RiftDividerLinesHost {
 			view.content.paneActions = paneActions
 			view.content.paneMenu = paneMenu
 			view.content.onRenamePane = onRenamePane
+			view.content.paneRenamer = paneRenamer
 		}
 	}
 
@@ -1693,6 +1796,7 @@ open class RiftView<PaneID: Hashable & Sendable>: NSView, RiftDividerLinesHost {
 
 	open override func hitTest(_ point: NSPoint) -> NSView? {
 		guard !isHidden else { return nil }
+		if let itemDropView, bounds.contains(convert(point, from: superview)) { return itemDropView }
 		// Floating layers (and their capsules) sit above the tiled panes and their dividers.
 		if let hit = floatingHitTest(point) { return hit }
 		let local = convert(point, from: superview)
@@ -1766,6 +1870,7 @@ open class RiftView<PaneID: Hashable & Sendable>: NSView, RiftDividerLinesHost {
 			return
 		}
 		dividerDrag = RiftDividerDrag(hit: hit, pointer: point)
+		(dividerDragStart, dividerDragBounds) = (layout, bounds)
 		let cursor = cursor(for: hit, at: point)
 		dividerCursor = cursor
 		window?.disableCursorRects()
@@ -1785,9 +1890,15 @@ open class RiftView<PaneID: Hashable & Sendable>: NSView, RiftDividerLinesHost {
 			snap: configuration.snap)
 		dividerDrag = drag
 		dividerCursor?.set()
-		let next = layout.applying(result.updates)
+		// From where the drag began, so that panes it squeezes get their room back on the way back.
+		if dividerDragStart?.splitIDs != layout.splitIDs || dividerDragBounds != bounds {
+			(dividerDragStart, dividerDragBounds) = (layout, bounds)
+		}
+		let next = (dividerDragStart ?? layout).movingDividers(
+			result.updates, in: bounds, metrics: effectiveMetrics)
 		placedDividers.formUnion(result.updates.map(\.splitID))
 		guard next != layout else { return }
+		placedDividers.formUnion(next.movedSplitIDs(from: layout))
 		if result.didSnap, configuration.hapticFeedback {
 			NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
 		}
@@ -1800,6 +1911,7 @@ open class RiftView<PaneID: Hashable & Sendable>: NSView, RiftDividerLinesHost {
 			return
 		}
 		dividerDrag = nil
+		dividerDragStart = nil
 		dividerCursor = nil
 		window?.enableCursorRects()
 		window?.invalidateCursorRects(for: self)
@@ -1917,14 +2029,72 @@ open class RiftView<PaneID: Hashable & Sendable>: NSView, RiftDividerLinesHost {
 		guard let target = geometry.pane(at: point), let frame = geometry.paneFrames[target] else {
 			return nil
 		}
-		if source === self, target == pane { return nil }
-		let zone = RiftDropZone.classify(point, in: frame, preferredBand: configuration.dropBand)
+		if let outer = outerDropTarget(at: point, moving: source === self ? pane : nil) { return outer }
+		let open = belowTopBar(frame)
+		if source === self && target == pane || !open.contains(point) { return nil }
+		let zone = RiftDropZone.classify(point, in: open, preferredBand: configuration.dropBand)
 		// The middle of a pane swaps, which only works inside one view. Anywhere else (or with
 		// centre drops turned off) the middle is not a drop target.
 		if zone == .center, source !== self || !configuration.allowsCenterDrop { return nil }
 		return RiftDropTarget(
 			pane: target, zone: zone,
 			indicator: zone.indicatorRect(in: frame, inset: configuration.dropIndicatorInset))
+	}
+
+	/// All along an edge of the layout, if `point` is at one. With one pane that is the pane's own
+	/// edge.
+	private func outerDropTarget(at point: CGPoint, moving pane: PaneID?) -> RiftDropTarget<PaneID>? {
+		guard let layout = paneLayout, layout.paneCount > 1, zoomedPane == nil,
+			let edge = RiftDropZone.edge(
+				at: point, in: belowTopBar(bounds), band: configuration.outerDropBand),
+			let rest = pane.map({ layout.removing(.pane($0))?.remaining }) ?? layout
+		else { return nil }
+		let zone = RiftDropZone(edge)
+		return RiftDropTarget(
+			pane: nil, zone: zone,
+			indicator: zone.indicatorRect(
+				in: bounds, inset: configuration.dropIndicatorInset, share: rest.share(along: edge)))
+	}
+
+	/// The part of a pane, or of the whole layout, that isn't the app's own view at the top.
+	private func belowTopBar(_ frame: CGRect) -> CGRect {
+		let top = min(configuration.topBarHeight, frame.height)
+		return CGRect(x: frame.minX, y: frame.minY + top, width: frame.width, height: frame.height - top)
+	}
+
+	/// A view above a pane that takes items itself, such as a tab bar.
+	private func topBarTarget(at point: CGPoint) -> NSView? {
+		guard configuration.topBarHeight > 0 else { return nil }
+		for container in containers.values where !container.isHidden {
+			guard let bar = container.topBar, !bar.isHidden,
+				bar.convert(bar.bounds, to: self).contains(point)
+			else { continue }
+			func find(_ view: NSView) -> NSView? {
+				view is any RiftItemBar ? view : view.subviews.lazy.compactMap(find).first
+			}
+			return find(bar)
+		}
+		return nil
+	}
+
+	/// Where an item would land at `point` (this view's coordinates).
+	func itemDropTarget(at point: CGPoint) -> RiftDropTarget<PaneID>? {
+		guard bounds.contains(point) else { return nil }
+		let inset = configuration.dropIndicatorInset
+		guard paneLayout != nil else {
+			return RiftDropTarget(
+				pane: nil, zone: .center, indicator: bounds.insetBy(dx: inset, dy: inset))
+		}
+		let geometry = displayGeometry()
+		guard let pane = geometry.pane(at: point), let frame = geometry.paneFrames[pane] else {
+			return nil
+		}
+		if let outer = outerDropTarget(at: point, moving: nil) { return outer }
+		let open = belowTopBar(frame)
+		guard open.contains(point) else { return nil }
+		let zone = RiftDropZone.classify(point, in: open, preferredBand: configuration.dropBand)
+		return RiftDropTarget(
+			pane: pane, zone: zone, indicator: zone.indicatorRect(in: frame, inset: inset))
 	}
 
 	func showDropIndicator(_ rect: CGRect?) {
@@ -1985,8 +2155,9 @@ open class RiftView<PaneID: Hashable & Sendable>: NSView, RiftDividerLinesHost {
 		of pane: PaneID, from source: RiftView<PaneID>, onto target: RiftDropTarget<PaneID>
 	) {
 		if source === self {
-			guard let layout = paneLayout, let targetPane = target.pane,
-				let next = layout.moving(pane, to: targetPane, zone: target.zone)
+			guard let layout = paneLayout,
+				let next = target.pane.map({ layout.moving(pane, to: $0, zone: target.zone) })
+					?? target.zone.edge.flatMap({ layout.movingAcross(pane, edge: $0) })
 			else { return }
 			setZoom(nil)
 			commit(next, reason: .move, animated: true)
@@ -1994,7 +2165,9 @@ open class RiftView<PaneID: Hashable & Sendable>: NSView, RiftDividerLinesHost {
 			return
 		}
 		guard let content = source.detach(pane, reason: .transferOut) else { return }
-		adopt(pane, content: content, beside: target.pane, edge: target.zone.edge ?? .right)
+		adopt(
+			pane, content: content, beside: target.pane, edge: target.zone.edge ?? .right,
+			across: target.pane == nil)
 		window?.makeKeyAndOrderFront(nil)
 	}
 
@@ -2056,7 +2229,7 @@ open class RiftView<PaneID: Hashable & Sendable>: NSView, RiftDividerLinesHost {
 		guard let next = layout.movingDivider(id, by: delta, in: bounds, metrics: effectiveMetrics),
 			next != layout
 		else { return false }
-		placedDividers.insert(id)
+		placedDividers.formUnion(next.movedSplitIDs(from: layout))
 		commit(next, reason: .resize, animated: false)
 		return true
 	}
@@ -2099,5 +2272,34 @@ extension RiftView: RiftSidebarChromeObserving {
 		guard chrome != sidebarChrome else { return }
 		sidebarChrome = chrome
 		refreshHeaderChrome()
+	}
+}
+
+extension RiftView: RiftItemDropTarget {
+	func itemDragChanged() {
+		let isWanted = RiftItemDrag.isActive && onItemDrop != nil
+		guard isWanted != (itemDropView != nil) else { return }
+		guard isWanted else {
+			itemDropView?.removeFromSuperview()
+			itemDropView = nil
+			showDropIndicator(nil)
+			return
+		}
+		let view = RiftItemDropView(frame: bounds)
+		view.autoresizingMask = [.width, .height]
+		view.registerForDraggedTypes(itemTypes)
+		view.onMove = { [weak self] point in
+			let target = self?.itemDropTarget(at: point)
+			self?.showDropIndicator(target?.indicator)
+			return target != nil
+		}
+		view.bar = { [weak self] in self?.topBarTarget(at: $0) }
+		view.onExit = { [weak self] in self?.showDropIndicator(nil) }
+		view.onDrop = { [weak self] point, items in
+			guard let self, let target = itemDropTarget(at: point) else { return false }
+			return onItemDrop?(items, target.pane, target.zone) ?? false
+		}
+		addSubview(view, positioned: .below, relativeTo: dropIndicator)
+		itemDropView = view
 	}
 }

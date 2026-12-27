@@ -32,6 +32,7 @@ public struct RiftSidebarSplitView<Sidebar: View, Content: View>: NSViewRepresen
 	private let footerAccessories: [RiftSidebarAccessory]
 	private let toggleShortcut: String?
 	private let theme: RiftThemeSelection?
+	private let configuration: RiftSidebarConfiguration
 	private let sidebar: Sidebar
 	private let content: Content
 
@@ -47,6 +48,7 @@ public struct RiftSidebarSplitView<Sidebar: View, Content: View>: NSViewRepresen
 	///     from its trailing edge inward. The sidebar's content ends above the footer.
 	///   - onPositionChange, onDensityChange: the user picked a side or density from the toggle
 	///     button's right-click menu. Give either to show the menu.
+	///   - configuration: limits to the width, and where the toggle button is.
 	public init(
 		isCollapsed: Binding<Bool>,
 		width: Binding<CGFloat> = .constant(RiftSidebarMath.defaultWidth),
@@ -63,6 +65,7 @@ public struct RiftSidebarSplitView<Sidebar: View, Content: View>: NSViewRepresen
 		footerAccessories: [RiftSidebarAccessory] = [],
 		toggleShortcut: String? = nil,
 		theme: RiftThemeSelection? = nil,
+		configuration: RiftSidebarConfiguration = RiftSidebarConfiguration(),
 		@ViewBuilder sidebar: () -> Sidebar,
 		@ViewBuilder content: () -> Content
 	) {
@@ -81,29 +84,35 @@ public struct RiftSidebarSplitView<Sidebar: View, Content: View>: NSViewRepresen
 		self.footerAccessories = footerAccessories
 		self.toggleShortcut = toggleShortcut
 		self.theme = theme
+		self.configuration = configuration
 		self.sidebar = sidebar()
 		self.content = content()
 	}
 
 	public final class Coordinator {
 		var parent: RiftSidebarSplitView
-		let sidebarHost: NSHostingView<AnyView>
-		let contentHost: NSHostingView<AnyView>
-		init(_ parent: RiftSidebarSplitView) {
-			self.parent = parent
-			sidebarHost = NSHostingView(rootView: parent.sidebarRoot)
-			contentHost = NSHostingView(rootView: AnyView(parent.content.ignoresSafeArea()))
-			sidebarHost.sizingOptions = []
-			contentHost.sizingOptions = []
-		}
+		fileprivate let titleInsets = RiftSidebarTitleInsetsModel()
+
+		init(_ parent: RiftSidebarSplitView) { self.parent = parent }
 	}
 
 	public func makeCoordinator() -> Coordinator { Coordinator(self) }
 
+	private typealias SidebarHost = NSHostingView<
+		RiftSidebarHosted<RiftSidebarTitleRoom<Sidebar>>
+	>
+	private typealias ContentHost = NSHostingView<RiftSidebarHosted<Content>>
+
 	public func makeNSView(context: Context) -> RiftSidebarContainerView {
 		let coordinator = context.coordinator
-		let view = RiftSidebarContainerView(
-			sidebar: coordinator.sidebarHost, content: coordinator.contentHost)
+		let sidebarHost = SidebarHost(rootView: sidebarRoot(context))
+		let contentHost = ContentHost(rootView: contentRoot(context))
+		// The container sizes both. With the default options every resize measures all of them again.
+		sidebarHost.sizingOptions = []
+		contentHost.sizingOptions = []
+		let view = RiftSidebarContainerView(sidebar: sidebarHost, content: contentHost)
+		view.onTitleInsetsChange = { coordinator.titleInsets.value = $0 }
+		view.configuration = configuration
 		view.width = width
 		if isCollapsed { view.setCollapsed(true, animated: false) }
 		view.onCollapsedChange = { coordinator.parent.isCollapsed = $0 }
@@ -115,23 +124,28 @@ public struct RiftSidebarSplitView<Sidebar: View, Content: View>: NSViewRepresen
 
 	public func updateNSView(_ view: RiftSidebarContainerView, context: Context) {
 		context.coordinator.parent = self
-		context.coordinator.sidebarHost.rootView = sidebarRoot
-		context.coordinator.contentHost.rootView = AnyView(content.ignoresSafeArea())
+		(view.sidebarView as? SidebarHost)?.rootView = sidebarRoot(context)
+		(view.contentView as? ContentHost)?.rootView = contentRoot(context)
+		if view.configuration != configuration { view.configuration = configuration }
 		apply(to: view)
 		if view.width != width { view.width = width }
 		if view.isCollapsed != isCollapsed { view.setCollapsed(isCollapsed, animated: true) }
 		view.refreshChrome()
 	}
 
-	/// The sidebar content, told how tall the title row is.
-	var sidebarRoot: AnyView {
-		AnyView(
-			sidebar
-				.environment(
-					\.riftSidebarTitleRowHeight, RiftSidebarMath.titleRowHeight(density: density)
-				)
-				.environment(\.riftThemeSelection, theme)
-				.ignoresSafeArea())
+	/// The sidebar content, told how tall the title row is and what is in it already.
+	private func sidebarRoot(_ context: Context) -> RiftSidebarHosted<RiftSidebarTitleRoom<Sidebar>> {
+		var environment = context.environment
+		environment.riftSidebarTitleRowHeight = RiftSidebarMath.titleRowHeight(density: density)
+		environment.riftThemeSelection = theme
+		return RiftSidebarHosted(
+			environment: environment,
+			content: RiftSidebarTitleRoom(
+				insets: context.coordinator.titleInsets, content: sidebar))
+	}
+
+	private func contentRoot(_ context: Context) -> RiftSidebarHosted<Content> {
+		RiftSidebarHosted(environment: context.environment, content: content)
 	}
 
 	/// Fills the space it is offered (see `RiftLayoutView.sizeThatFits`), but is never narrower
@@ -140,9 +154,10 @@ public struct RiftSidebarSplitView<Sidebar: View, Content: View>: NSViewRepresen
 	public func sizeThatFits(
 		_ proposal: ProposedViewSize, nsView: RiftSidebarContainerView, context: Context
 	) -> CGSize? {
-		guard let width = proposal.width, let height = proposal.height else { return nil }
+		// Never nil, which would mean measuring after all, as when only one length is asked for.
+		let size = proposal.replacingUnspecifiedDimensions()
 		let minimum = nsView.managesWindowMinimumWidth ? nsView.windowMinimumWidth : 0
-		return CGSize(width: max(width, minimum), height: height)
+		return CGSize(width: max(size.width, minimum), height: size.height)
 	}
 
 	private func apply(to view: RiftSidebarContainerView) {
@@ -163,8 +178,38 @@ public struct RiftSidebarSplitView<Sidebar: View, Content: View>: NSViewRepresen
 	}
 }
 
+/// What is on one side of the container. A view hosted by AppKit starts with an environment of its own,
+/// so it is given the one around the container.
+private struct RiftSidebarHosted<Content: View>: View {
+	let environment: EnvironmentValues
+	let content: Content
+
+	var body: some View {
+		content
+			.environment(\.self, environment)
+			.ignoresSafeArea()
+	}
+}
+
+@Observable
+private final class RiftSidebarTitleInsetsModel {
+	var value = RiftSidebarTitleInsets()
+}
+
+/// Tells the sidebar's content of its insets, which change without the views around it.
+private struct RiftSidebarTitleRoom<Content: View>: View {
+	let insets: RiftSidebarTitleInsetsModel
+	let content: Content
+
+	var body: some View { content.environment(\.riftSidebarTitleInsets, insets.value) }
+}
+
 private struct RiftSidebarTitleRowHeightKey: EnvironmentKey {
 	static let defaultValue: CGFloat = 0
+}
+
+private struct RiftSidebarTitleInsetsKey: EnvironmentKey {
+	static let defaultValue = RiftSidebarTitleInsets()
 }
 
 extension EnvironmentValues {
@@ -173,5 +218,12 @@ extension EnvironmentValues {
 	public var riftSidebarTitleRowHeight: CGFloat {
 		get { self[RiftSidebarTitleRowHeightKey.self] }
 		set { self[RiftSidebarTitleRowHeightKey.self] = newValue }
+	}
+
+	/// Inside a `RiftSidebarSplitView` sidebar whose toggle is at the far edge: the room to keep clear
+	/// in a title row, for the window buttons and the toggle.
+	public var riftSidebarTitleInsets: RiftSidebarTitleInsets {
+		get { self[RiftSidebarTitleInsetsKey.self] }
+		set { self[RiftSidebarTitleInsetsKey.self] = newValue }
 	}
 }

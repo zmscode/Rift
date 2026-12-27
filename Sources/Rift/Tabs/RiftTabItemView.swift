@@ -26,9 +26,12 @@ protocol RiftTabItemHost<TabID>: NSView {
 	func beginTabDrag(_ id: TabID, pointer: CGPoint)
 	func moveTabDrag(_ id: TabID, pointer: CGPoint)
 	func endTabDrag(_ id: TabID?, screenPoint: CGPoint?, cancelled: Bool)
+	/// Takes over the drag of a tab that has left its bar. Returns whether it has.
+	func liftTab(_ id: TabID, with event: NSEvent) -> Bool
 }
 
 extension RiftTabItemHost {
+	func liftTab(_ id: TabID, with event: NSEvent) -> Bool { false }
 	var allowsRenaming: Bool { true }
 }
 
@@ -67,10 +70,7 @@ final class RiftTabItemView<ID: Hashable>: NSView, NSTextFieldDelegate {
 	var symbolName: String? {
 		didSet {
 			guard symbolName != oldValue else { return }
-			icon.image = symbolName.flatMap {
-				NSImage(systemSymbolName: $0, accessibilityDescription: nil)
-			}?
-			.withSymbolConfiguration(.init(pointSize: 12, weight: .regular))
+			icon.image = symbolName.flatMap { RiftSymbols.image($0, pointSize: 12) }
 			icon.isHidden = icon.image == nil
 			needsLayout = true
 		}
@@ -329,6 +329,11 @@ final class RiftTabItemView<ID: Hashable>: NSView, NSTextFieldDelegate {
 			isDragging = true
 			armsRename = false
 			bar.beginTabDrag(id, pointer: pressPoint)
+		}
+		if bar.liftTab(id, with: event) {
+			isDragging = false
+			self.pressPoint = nil
+			return
 		}
 		bar.moveTabDrag(id, pointer: point)
 	}

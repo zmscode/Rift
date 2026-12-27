@@ -282,3 +282,89 @@ private let noMinimums = RiftMetrics(dividerThickness: 0, minimumPaneSize: .zero
 				== "b")
 	}
 }
+
+@Suite struct NeighbouringPaneTests {
+	private let rect = CGRect(x: 0, y: 0, width: 402, height: 200)
+	private let metrics = RiftMetrics(
+		dividerThickness: 1, minimumPaneSize: CGSize(width: 40, height: 40))
+
+	private func split(
+		_ axis: RiftAxis, _ first: RiftLayout<String>, _ second: RiftLayout<String>,
+		_ position: Double
+	) -> RiftLayout<String> {
+		.split(RiftSplit(id: UUID(), axis: axis, position: position, first: first, second: second))
+	}
+
+	private func widths(_ layout: RiftLayout<String>) -> [CGFloat] {
+		let frames = layout.geometry(in: rect, metrics: metrics).paneFrames
+		return layout.paneIDs.map { frames[$0]!.width }
+	}
+
+	private func id(_ layout: RiftLayout<String>) -> UUID {
+		guard case .split(let split) = layout else { fatalError() }
+		return split.id
+	}
+
+	@Test func onlyThePanesAtADividerChange() {
+		// However the splits are nested: a|(b|(c|d)) and ((a|b)|c)|d.
+		let cd = split(.horizontal, .pane("c"), .pane("d"), 0.5)
+		let bcd = split(.horizontal, .pane("b"), cd, 1 / 3)
+		let right = split(.horizontal, .pane("a"), bcd, 0.25)
+		let before = widths(right)
+		var after = widths(right.movingDivider(id(right), by: 20, in: rect, metrics: metrics)!)
+		#expect(after == [before[0] + 20, before[1] - 20, before[2], before[3]])
+		after = widths(right.movingDivider(id(bcd), by: -30, in: rect, metrics: metrics)!)
+		#expect(after == [before[0], before[1] - 30, before[2] + 30, before[3]])
+
+		let ab = split(.horizontal, .pane("a"), .pane("b"), 0.5)
+		let abc = split(.horizontal, ab, .pane("c"), 2 / 3)
+		let left = split(.horizontal, abc, .pane("d"), 0.75)
+		let start = widths(left)
+		after = widths(left.movingDivider(id(left), by: -20, in: rect, metrics: metrics)!)
+		#expect(after == [start[0], start[1], start[2] - 20, start[3] + 20])
+	}
+
+	@Test func aPaneThatCannotShrinkHandsOnTheRest() {
+		let bc = split(.horizontal, .pane("b"), .pane("c"), 0.5)
+		let layout = split(.horizontal, .pane("a"), bc, 0.5)
+		let after = widths(layout.movingDivider(id(layout), by: 100, in: rect, metrics: metrics)!)
+		#expect(after[1] == 40)
+		#expect(after.reduce(0, +) == 400)
+		#expect(abs(after[0] - 300.5) <= 0.5)
+	}
+
+	@Test func panesAcrossTheDividerAllFollow() {
+		let stack = split(
+			.vertical, .pane("b"), split(.horizontal, .pane("c"), .pane("d"), 0.5), 0.5)
+		let layout = split(.horizontal, .pane("a"), stack, 0.5)
+		let before = widths(layout)
+		let after = widths(layout.movingDivider(id(layout), by: 10, in: rect, metrics: metrics)!)
+		#expect(after == [before[0] + 10, before[1] - 10, before[2] - 10, before[3]])
+	}
+
+	@Test func aPaneGoesPastAllTheOthers() throws {
+		let row = split(.horizontal, .pane("a"), .pane("b"), 0.5)
+		let below = try #require(row.movingAcross("c", edge: .bottom))
+		#expect(below.geometry(in: rect, metrics: metrics).paneFrames["c"]?.width == rect.width)
+		#expect(below.paneIDs == ["a", "b", "c"])
+		let beside = try #require(row.movingAcross("c", edge: .left))
+		#expect(beside.paneIDs == ["c", "a", "b"])
+		#expect(widths(beside).allSatisfy { abs($0 - 400 / 3) < 1 })
+		// One that is there already moves.
+		let moved = try #require(beside.movingAcross("a", edge: .top))
+		#expect(moved.paneIDs == ["a", "c", "b"])
+		#expect(moved.geometry(in: rect, metrics: metrics).paneFrames["a"]?.width == rect.width)
+		#expect(RiftLayout.pane("a").movingAcross("a", edge: .top) == nil)
+	}
+
+	@Test func theOuterEdgeIsNarrow() {
+		func edge(_ x: CGFloat, _ y: CGFloat) -> RiftEdge? {
+			RiftDropZone.edge(at: CGPoint(x: x, y: y), in: rect, band: 28)
+		}
+		#expect(edge(5, 100) == .left)
+		#expect(edge(395, 100) == .right)
+		#expect(edge(200, 5) == .top)
+		#expect(edge(200, 195) == .bottom)
+		#expect(edge(40, 100) == nil)
+	}
+}

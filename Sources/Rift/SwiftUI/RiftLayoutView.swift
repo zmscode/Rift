@@ -174,9 +174,7 @@ public struct RiftMenuItem {
 			}
 			let entry = RiftClosureMenuItem(title: item.title, handler: action)
 			entry.isEnabled = item.isEnabled
-			if let image = item.systemImage {
-				entry.image = NSImage(systemSymbolName: image, accessibilityDescription: nil)
-			}
+			entry.image = item.systemImage.flatMap(RiftSymbols.menuImage)
 			menu.addItem(entry)
 		}
 		return menu
@@ -270,6 +268,7 @@ public struct RiftLayoutView<PaneID: Hashable & Sendable, Content: View>: NSView
 	fileprivate let configuration: RiftConfiguration
 	private let controller: RiftController<PaneID>?
 	private let title: ((PaneID) -> String)?
+	private let path: ((PaneID) -> String?)?
 	private let onLayoutSettled: (() -> Void)?
 	private let onDividerDragChanged: ((Bool) -> Void)?
 	private let onStructuralActivityChange: ((RiftStructuralActivity) -> Void)?
@@ -279,14 +278,20 @@ public struct RiftLayoutView<PaneID: Hashable & Sendable, Content: View>: NSView
 	private let paneActions: ((PaneID) -> [RiftPaneHeaderAction])?
 	private let paneMenu: ((PaneID) -> [RiftMenuItem])?
 	private let onRenamePane: ((PaneID, String) -> Void)?
+	private let paneRenamer: ((PaneID) -> ((String) -> Void)?)?
 	private let content: (RiftPaneContext<PaneID>) -> Content
 	private var isLayoutHidden = false
+	private var itemDrop: ((NSPasteboard, PaneID?, RiftDropZone) -> Bool)?
+	private var itemTypes: [NSPasteboard.PasteboardType] = [.fileURL]
+	private var topBar: ((RiftPaneContext<PaneID>) -> AnyView)?
 
 	/// - Parameters:
 	///   - layout: the panes. Rift writes back every change it makes (drags, drops, closes).
 	///   - focusedPane: the focused pane, read and written.
 	///   - zoomedPane: the zoomed pane, if the host wants to read or set it.
 	///   - floating: floating layers above the layout (see `RiftFloatingLayer`), read and written.
+	///   - path: what comes before the title in a pane's header (with a plain `headerStyle`), such as
+	///     the folders something is in. It is the first to be cut short.
 	///   - onTearOut: a pane dropped outside every window. It has already been removed; open it
 	///     somewhere else (for example a new window with its own `RiftLayoutView`).
 	///   - dragPreview: the view floating under the pointer while a pane is dragged, sized to fit.
@@ -295,7 +300,10 @@ public struct RiftLayoutView<PaneID: Hashable & Sendable, Content: View>: NSView
 	///     first.
 	///   - paneActions: buttons at the trailing edge of pane headers (with `showsPaneHeaders`).
 	///   - paneMenu: the menu for a right-click in a pane's header or top strip.
-	///   - onRenamePane: lets the focused pane's header title be clicked to rename it.
+	///   - onRenamePane: lets the title in a pane's header be double-clicked to rename it.
+	///   - paneRenamer: the same for panes that can show something else before the new name has been
+	///     typed. It is asked when editing starts, and gives what then takes the name, or `nil` if the
+	///     title can't be edited.
 	///   - content: the pane's SwiftUI content.
 	public init(
 		layout: Binding<RiftLayout<PaneID>?>,
@@ -305,6 +313,7 @@ public struct RiftLayoutView<PaneID: Hashable & Sendable, Content: View>: NSView
 		configuration: RiftConfiguration = RiftConfiguration(),
 		controller: RiftController<PaneID>? = nil,
 		title: ((PaneID) -> String)? = nil,
+		path: ((PaneID) -> String?)? = nil,
 		onLayoutSettled: (() -> Void)? = nil,
 		onDividerDragChanged: ((Bool) -> Void)? = nil,
 		onStructuralActivityChange: ((RiftStructuralActivity) -> Void)? = nil,
@@ -314,6 +323,7 @@ public struct RiftLayoutView<PaneID: Hashable & Sendable, Content: View>: NSView
 		paneActions: ((PaneID) -> [RiftPaneHeaderAction])? = nil,
 		paneMenu: ((PaneID) -> [RiftMenuItem])? = nil,
 		onRenamePane: ((PaneID, String) -> Void)? = nil,
+		paneRenamer: ((PaneID) -> ((String) -> Void)?)? = nil,
 		@ViewBuilder content: @escaping (RiftPaneContext<PaneID>) -> Content
 	) {
 		_layout = layout
@@ -323,6 +333,7 @@ public struct RiftLayoutView<PaneID: Hashable & Sendable, Content: View>: NSView
 		self.configuration = configuration
 		self.controller = controller
 		self.title = title
+		self.path = path
 		self.onLayoutSettled = onLayoutSettled
 		self.onDividerDragChanged = onDividerDragChanged
 		self.onStructuralActivityChange = onStructuralActivityChange
@@ -332,6 +343,7 @@ public struct RiftLayoutView<PaneID: Hashable & Sendable, Content: View>: NSView
 		self.paneActions = paneActions
 		self.paneMenu = paneMenu
 		self.onRenamePane = onRenamePane
+		self.paneRenamer = paneRenamer
 		self.content = content
 	}
 
@@ -353,7 +365,19 @@ public struct RiftLayoutView<PaneID: Hashable & Sendable, Content: View>: NSView
 			let root = AnyView(RiftPaneRoot(model: model) { coordinator.parent.content($0) })
 			return RiftHostedPane(model: model, root: root)
 		}
+		view.makePaneTopBar = { _, content in
+			// It is told of the focus and the size along with the content.
+			guard coordinator.parent.topBar != nil,
+				let model = (content as? RiftHostedPane<PaneID>)?.model
+			else { return nil }
+			let bar = NSHostingView(
+				rootView: RiftPaneRoot(model: model) { coordinator.parent.topBar?($0) })
+			bar.sizingOptions = []
+			return bar
+		}
+		view.itemTypes = itemTypes
 		view.paneTitle = title
+		view.panePath = path
 		view.setLayout(layout)
 		view.focusedPane = focusedPane ?? layout?.firstPaneID
 		view.onLayoutChange = { [weak view] layout, _ in
@@ -373,7 +397,10 @@ public struct RiftLayoutView<PaneID: Hashable & Sendable, Content: View>: NSView
 		view.onLayoutSettled = { coordinator.parent.onLayoutSettled?() }
 		view.onDividerDragChanged = { coordinator.parent.onDividerDragChanged?($0) }
 		view.onStructuralActivityChange = { coordinator.parent.onStructuralActivityChange?($0) }
-		view.onTearOut = { pane, _, point in coordinator.parent.onTearOut?(pane, point) }
+		// Without anywhere to go, a pane dropped outside every window stays where it was.
+		if onTearOut != nil {
+			view.onTearOut = { pane, _, point in coordinator.parent.onTearOut?(pane, point) }
+		}
 		view.paneActivity = { pane in coordinator.parent.paneActivity?(pane) }
 		view.onHoverChange = { [weak view] pane in
 			guard let view else { return }
@@ -397,17 +424,46 @@ public struct RiftLayoutView<PaneID: Hashable & Sendable, Content: View>: NSView
 		return copy
 	}
 
+	/// Takes files of the app's own that are dropped on a pane (see `RiftItemDrag`): at one of its
+	/// edges, to go beside it, or in the middle, to go into it. Without a pane they go along all of
+	/// that edge of the layout. Return whether they were taken.
+	public func onItemDrop(
+		of types: [NSPasteboard.PasteboardType] = [.fileURL],
+		_ action: @escaping (NSPasteboard, PaneID?, RiftDropZone) -> Bool
+	) -> Self {
+		var copy = self
+		copy.itemDrop = action
+		copy.itemTypes = types
+		return copy
+	}
+
+	/// Puts a view above each pane's header, such as a `RiftTabBar`. At the top of a window it has to
+	/// keep clear of `presentation.titleLeadingInset` and `titleTrailingInset`. How tall it is, is
+	/// `RiftConfiguration.topBarHeight`.
+	public func paneTopBar(
+		@ViewBuilder _ bar: @escaping (RiftPaneContext<PaneID>) -> some View
+	) -> Self {
+		var copy = self
+		copy.topBar = { AnyView(bar($0)) }
+		return copy
+	}
+
 	public func updateNSView(_ view: RiftView<PaneID>, context: Context) {
 		context.coordinator.parent = self
 		let coordinator = context.coordinator
+		view.onItemDrop = itemDrop.map { _ in
+			{ coordinator.parent.itemDrop?($0, $1, $2) ?? false }
+		}
 		view.paneActions = paneActions.map { _ in { coordinator.parent.paneActions?($0) ?? [] } }
 		view.paneMenu = paneMenu.map { _ in
 			{ RiftMenuItem.menu(coordinator.parent.paneMenu?($0) ?? []) }
 		}
 		view.onRenamePane = onRenamePane.map { _ in { coordinator.parent.onRenamePane?($0, $1) } }
+		view.paneRenamer = paneRenamer.map { _ in { coordinator.parent.paneRenamer?($0) } }
 		if view.isHidden != isLayoutHidden { view.isHidden = isLayoutHidden }
 		view.configuration = configuration
 		view.paneTitle = title
+		view.panePath = path
 		controller?.view = view
 		if view.paneLayout != layout { view.setLayout(layout, animated: true) }
 		if let floating, view.floatingLayers != floating.wrappedValue {
@@ -425,8 +481,8 @@ public struct RiftLayoutView<PaneID: Hashable & Sendable, Content: View>: NSView
 	public func sizeThatFits(
 		_ proposal: ProposedViewSize, nsView: RiftView<PaneID>, context: Context
 	) -> CGSize? {
-		guard let width = proposal.width, let height = proposal.height else { return nil }
-		return CGSize(width: width, height: height)
+		// Never nil, which would mean measuring after all, as when only one length is asked for.
+		return proposal.replacingUnspecifiedDimensions()
 	}
 
 	/// Keeps every pane's `isFocused` and label current.

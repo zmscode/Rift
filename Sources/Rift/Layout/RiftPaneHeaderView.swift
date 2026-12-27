@@ -1,77 +1,99 @@
 import AppKit
 import RiftCore
 
-/// A small grip that starts a pane drag when the header itself moves the window.
-final class RiftHeaderGripView: NSImageView {
-	var onMouseDown: ((NSEvent) -> Void)?
-
-	override init(frame frameRect: NSRect) {
-		super.init(frame: frameRect)
-		image = NSImage(
-			systemSymbolName: "line.3.horizontal", accessibilityDescription: "Move Pane")
-		symbolConfiguration = .init(pointSize: 10, weight: .semibold)
-		contentTintColor = .tertiaryLabelColor
-		imageScaling = .scaleProportionallyDown
-		toolTip = "Drag to move this pane"
-		setAccessibilityLabel("Move Pane")
-	}
-
-	@available(*, unavailable)
-	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-
-	override func mouseDown(with event: NSEvent) { onMouseDown?(event) }
-	override var mouseDownCanMoveWindow: Bool { false }
-	override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-	override func resetCursorRects() { addCursorRect(bounds, cursor: .openHand) }
-}
-
-/// The strip at the top of a pane: title, close button, and the handle for dragging the pane.
 /// A button in a pane header.
 public struct RiftPaneHeaderAction: Identifiable {
+	/// An end of the header.
+	public enum Edge: Sendable, Hashable { case leading, trailing }
+
 	public var id: String
 	public var symbolName: String
 	public var label: String
-	public var perform: () -> Void
+	public var edge: Edge
+	public var isEnabled: Bool
+	/// What it does, or `nil` for a button that brings up the pane's menu (`RiftView.paneMenu`).
+	public var perform: (() -> Void)?
 
-	public init(id: String? = nil, symbolName: String, label: String, perform: @escaping () -> Void)
-	{
+	public init(
+		id: String? = nil, symbolName: String, label: String, edge: Edge = .trailing,
+		isEnabled: Bool = true, perform: @escaping () -> Void
+	) {
 		self.id = id ?? symbolName
 		self.symbolName = symbolName
 		self.label = label
+		self.edge = edge
+		self.isEnabled = isEnabled
 		self.perform = perform
+	}
+
+	private init(menuWithSymbol symbolName: String, label: String, edge: Edge) {
+		id = "rift.paneMenu"
+		self.symbolName = symbolName
+		self.label = label
+		self.edge = edge
+		isEnabled = true
+	}
+
+	/// A button for the menu that a right-click in the header brings up.
+	public static func paneMenu(
+		symbolName: String = "ellipsis", label: String = "More", edge: Edge = .trailing
+	) -> RiftPaneHeaderAction {
+		RiftPaneHeaderAction(menuWithSymbol: symbolName, label: label, edge: edge)
+	}
+
+	/// Whether the same button can stand for both.
+	fileprivate func looksLike(_ other: RiftPaneHeaderAction) -> Bool {
+		id == other.id && symbolName == other.symbolName && edge == other.edge
 	}
 }
 
+/// How the text and the buttons of a pane header look.
+struct RiftPaneHeaderLook: Equatable {
+	var style = RiftPaneHeaderStyle.bar
+	var titleFont = NSFont.systemFont(ofSize: 11, weight: .medium)
+	var buttonSize: CGFloat = 20
+	var symbolSize: CGFloat = 11
+	var buttonCornerRadius: CGFloat?
+	var titleIsCentered = true
+	/// Only for a plain header. A bar is in the system's colours.
+	var theme: RiftThemeSelection?
+}
+
+/// The strip at the top of a pane: its title and buttons. All the rest of it drags the pane, or the
+/// window (see `RiftHeaderDragBehavior`), and a double-click on the title edits it.
 final class RiftPaneHeaderView: RiftFlippedView, NSTextFieldDelegate {
 	private let titleField = NSTextField(labelWithString: "")
+	/// What comes before the title, such as the folders something is in.
+	private let pathField = NSTextField(labelWithString: "")
 	private let closeButton = RiftChromeIconButton()
-	private let grip = RiftHeaderGripView()
 	private var actionButtons: [RiftChromeIconButton] = []
 	private var editor: NSTextField?
 	private var renameCommit: ((String) -> Void)?
-	/// When a click activated the window (a rename needs the window to have been key longer).
-	private(set) var firstMouseTimestamp: TimeInterval?
+	/// The title when editing started. The header may be showing another one by the time it ends.
+	private var editedTitle = ""
 
-	/// Buttons at the trailing edge, before any trailing inset.
+	/// Buttons at either end, inside any insets.
 	var actions: [RiftPaneHeaderAction] = [] {
 		didSet {
-			guard actions.map(\.id) != oldValue.map(\.id) else {
-				zip(actionButtons, actions).forEach { $0.toolTip = $1.label }
-				return
+			if !actions.elementsEqual(oldValue, by: { $0.looksLike($1) }) {
+				actionButtons.forEach { $0.removeFromSuperview() }
+				actionButtons = actions.map { action in
+					let button = RiftChromeIconButton()
+					button.symbolName = action.symbolName
+					button.target = self
+					button.action = #selector(actionClicked(_:))
+					apply(look, to: button)
+					addSubview(button)
+					return button
+				}
+				needsLayout = true
 			}
-			actionButtons.forEach { $0.removeFromSuperview() }
-			actionButtons = actions.map { action in
-				let button = RiftChromeIconButton()
-				button.symbolName = action.symbolName
-				button.symbolPointSize = 11
+			for (button, action) in zip(actionButtons, actions) {
+				if button.isEnabled != action.isEnabled { button.isEnabled = action.isEnabled }
+				guard button.toolTip != action.label else { continue }
 				button.toolTip = action.label
 				button.setAccessibilityLabel(action.label)
-				button.target = self
-				button.action = #selector(actionClicked(_:))
-				addSubview(button)
-				return button
 			}
-			needsLayout = true
 		}
 	}
 	/// The menu shown on a right-click in the header.
@@ -83,22 +105,50 @@ final class RiftPaneHeaderView: RiftFlippedView, NSTextFieldDelegate {
 			guard titleField.stringValue != newValue else { return }
 			titleField.stringValue = newValue
 			titleField.toolTip = newValue
+			if look.style == .plain { needsLayout = true }
+		}
+	}
+	/// What to put before the title, in a plain header.
+	var path = "" {
+		didSet {
+			guard path != oldValue else { return }
+			pathField.stringValue = path
+			needsLayout = true
+		}
+	}
+	var look = RiftPaneHeaderLook() {
+		didSet {
+			guard look != oldValue else { return }
+			for field in [titleField, pathField] { field.font = look.titleFont }
+			titleField.alignment = look.style == .bar ? .center : .natural
+			for button in actionButtons { apply(look, to: button) }
+			updateColors()
+			updateCloseButton()
+			needsLayout = true
+			needsDisplay = true
+		}
+	}
+
+	private func apply(_ look: RiftPaneHeaderLook, to button: RiftChromeIconButton) {
+		button.symbolPointSize = look.symbolSize
+		button.hoverCornerRadius = look.buttonCornerRadius
+		button.foregroundColor = look.theme.map { .rift(.content, in: $0) } ?? .labelColor
+	}
+
+	private func updateColors() {
+		if look.style == .plain, let theme = look.theme {
+			titleField.textColor = .rift(isFocused ? .content : .contentSecondary, in: theme)
+			pathField.textColor = .rift(.contentSecondary, in: theme)
+		} else {
+			titleField.textColor = isFocused ? .labelColor : .secondaryLabelColor
+			pathField.textColor = .secondaryLabelColor
 		}
 	}
 	var showsCloseButton = true { didSet { updateVisibility() } }
-	/// Show the grip for moving the pane (used when dragging the header moves the window).
-	var showsGrip = false { didSet { updateVisibility() } }
 	/// A bare header is an empty drag strip: no title or buttons.
 	var isBare = false {
 		didSet {
 			updateVisibility()
-			needsDisplay = true
-		}
-	}
-	var style: RiftPaneHeaderStyle = .bar {
-		didSet {
-			guard style != oldValue else { return }
-			updateCloseButton()
 			needsDisplay = true
 		}
 	}
@@ -110,7 +160,7 @@ final class RiftPaneHeaderView: RiftFlippedView, NSTextFieldDelegate {
 	}
 	var isFocused = false {
 		didSet {
-			titleField.textColor = isFocused ? .labelColor : .secondaryLabelColor
+			updateColors()
 			needsDisplay = true
 		}
 	}
@@ -119,16 +169,12 @@ final class RiftPaneHeaderView: RiftFlippedView, NSTextFieldDelegate {
 	var onPointerRegionChange: (() -> Void)?
 	private var headerTrackingArea: NSTrackingArea?
 	private var isPointerOver = false { didSet { if isPointerOver != oldValue { updateCloseButton(animated: true) } } }
-	var onGripMouseDown: ((NSEvent) -> Void)? {
-		get { grip.onMouseDown }
-		set { grip.onMouseDown = newValue }
-	}
 	var onClose: (() -> Void)?
 
 	/// A plain header keeps its close button out of sight until the pointer is over the header.
 	/// VoiceOver finds it either way.
 	private func updateCloseButton(animated: Bool = false) {
-		let alpha: CGFloat = style == .bar || isPointerOver ? 1 : 0
+		let alpha: CGFloat = look.style == .bar || isPointerOver ? 1 : 0
 		guard closeButton.alphaValue != alpha else { return }
 		NSAnimationContext.runAnimationGroup { context in
 			context.duration = animated ? 0.14 : 0
@@ -139,7 +185,6 @@ final class RiftPaneHeaderView: RiftFlippedView, NSTextFieldDelegate {
 	private func updateVisibility() {
 		titleField.isHidden = isBare
 		closeButton.isHidden = isBare || !showsCloseButton
-		grip.isHidden = isBare || !showsGrip
 		needsLayout = true
 	}
 
@@ -150,6 +195,10 @@ final class RiftPaneHeaderView: RiftFlippedView, NSTextFieldDelegate {
 		titleField.lineBreakMode = .byTruncatingTail
 		titleField.alignment = .center
 		addSubview(titleField)
+		pathField.font = titleField.font
+		pathField.lineBreakMode = .byTruncatingHead
+		pathField.isHidden = true
+		addSubview(pathField)
 
 		closeButton.symbolName = "xmark"
 		closeButton.symbolPointSize = 9
@@ -158,7 +207,6 @@ final class RiftPaneHeaderView: RiftFlippedView, NSTextFieldDelegate {
 		closeButton.action = #selector(closeClicked)
 		closeButton.setAccessibilityLabel("Close Pane")
 		addSubview(closeButton)
-		addSubview(grip)
 		updateVisibility()
 	}
 
@@ -170,7 +218,11 @@ final class RiftPaneHeaderView: RiftFlippedView, NSTextFieldDelegate {
 	@objc private func actionClicked(_ sender: RiftChromeIconButton) {
 		guard let index = actionButtons.firstIndex(of: sender), actions.indices.contains(index)
 		else { return }
-		actions[index].perform()
+		if let perform = actions[index].perform { return perform() }
+		guard let menu = menuProvider?() else { return }
+		// Under the button, and in from the edge it is at.
+		let x = actions[index].edge == .leading ? 0 : sender.bounds.width - menu.size.width
+		menu.popUp(positioning: nil, at: CGPoint(x: x, y: sender.bounds.maxY + 4), in: sender)
 	}
 
 	override func menu(for event: NSEvent) -> NSMenu? { menuProvider?() }
@@ -195,9 +247,25 @@ final class RiftPaneHeaderView: RiftFlippedView, NSTextFieldDelegate {
 		field.delegate = self
 		field.cell?.isScrollable = true
 		field.frame = titleField.frame.insetBy(dx: -4, dy: -2)
+		if look.style == .plain {
+			// The title starts where it was, with room to grow.
+			field.frame = CGRect(
+				x: titleField.frame.minX, y: titleField.frame.minY - 1,
+				width: max(titleField.frame.width, titleRoom.upperBound - titleField.frame.minX),
+				height: titleField.frame.height + 2)
+			if let theme = look.theme {
+				field.textColor = .rift(.content, in: theme)
+				field.backgroundColor = .rift(.canvas, in: theme)
+				effectiveAppearance.performAsCurrentDrawingAppearance {
+					field.layer?.borderColor = NSColor.rift(.accent, in: theme).cgColor
+				}
+				field.layer?.borderWidth = 1
+			}
+		}
 		addSubview(field)
 		editor = field
 		renameCommit = commit
+		editedTitle = title
 		titleField.isHidden = true
 		window?.makeFirstResponder(field)
 		field.currentEditor()?.selectAll(nil)
@@ -210,7 +278,7 @@ final class RiftPaneHeaderView: RiftFlippedView, NSTextFieldDelegate {
 		field.removeFromSuperview()
 		titleField.isHidden = isBare
 		let text = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-		if movement != NSTextMovement.cancel.rawValue, !text.isEmpty, text != title {
+		if movement != NSTextMovement.cancel.rawValue, !text.isEmpty, text != editedTitle {
 			renameCommit?(text)
 		}
 		renameCommit = nil
@@ -219,7 +287,7 @@ final class RiftPaneHeaderView: RiftFlippedView, NSTextFieldDelegate {
 	func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool
 	{
 		if selector == #selector(cancelOperation(_:)) {
-			editor?.stringValue = title
+			editor?.stringValue = editedTitle
 			window?.makeFirstResponder(nil)
 			return true
 		}
@@ -236,19 +304,22 @@ final class RiftPaneHeaderView: RiftFlippedView, NSTextFieldDelegate {
 				x: x, y: ((bounds.height - 20) / 2).rounded(), width: 20, height: 20)
 			x += 20 + 2
 		}
-		if !grip.isHidden {
-			let size: CGFloat = 16
-			let y = ((bounds.height - size) / 2).rounded()
-			grip.frame = CGRect(x: x, y: y, width: size, height: size)
-			x += size + 4
-		}
-		// Actions sit at the trailing edge: 20pt buttons, 2pt apart, 6pt in.
+		// Actions sit at both ends: 2pt apart, 6pt in.
+		let size = look.buttonSize
+		let y = ((bounds.height - size) / 2).rounded()
 		var trailingX = bounds.width - trailingInset - 6
-		for button in actionButtons.reversed() {
-			trailingX -= 20
-			button.frame = CGRect(
-				x: trailingX, y: ((bounds.height - 20) / 2).rounded(), width: 20, height: 20)
+		for (button, action) in zip(actionButtons, actions) where action.edge == .leading {
+			button.frame = CGRect(x: x, y: y, width: size, height: size)
+			x += size + 2
+		}
+		for (button, action) in zip(actionButtons, actions).reversed()
+		where action.edge == .trailing {
+			trailingX -= size
+			button.frame = CGRect(x: trailingX, y: y, width: size, height: size)
 			trailingX -= 2
+		}
+		guard look.style == .bar else {
+			return layoutTitle(in: x + 6...max(x + 6, trailingX - 6))
 		}
 		let actionsRoom = bounds.width - trailingX
 		// Keep the title centred in the header when there's room, clear of the leading controls.
@@ -265,13 +336,40 @@ final class RiftPaneHeaderView: RiftFlippedView, NSTextFieldDelegate {
 		}
 	}
 
+	/// Where the title of a plain header can go.
+	private var titleRoom: ClosedRange<CGFloat> = 0...0
+
+	/// Puts the path and the title in the middle of the header or at its start, as far as the buttons leave room. The
+	/// path is the first to be cut short, and goes altogether rather than be a letter or two.
+	private func layoutTitle(in room: ClosedRange<CGFloat>) {
+		titleRoom = room
+		let space = room.upperBound - room.lowerBound
+		// Unlike the intrinsic size, this has the space that a field keeps around its text.
+		let title = titleField.cell?.cellSize ?? .zero
+		let path = pathField.cell?.cellSize ?? .zero
+		let titleWidth = min(title.width.rounded(.up), space)
+		var pathWidth =
+			isBare || self.path.isEmpty ? 0 : min(path.width.rounded(.up), space - titleWidth)
+		if pathWidth < min(path.width, 32) { pathWidth = 0 }
+		pathField.isHidden = pathWidth == 0
+		// The path ends with what comes between it and the title, so the room at their sides goes.
+		let overlap: CGFloat = pathWidth > 0 ? 4 : 0
+		let width = pathWidth + titleWidth - overlap
+		let wanted = look.titleIsCentered ? ((bounds.width - width) / 2).rounded() : 0
+		let x = min(max(wanted, room.lowerBound), room.upperBound - width)
+		let y = ((bounds.height - title.height) / 2).rounded()
+		pathField.frame = CGRect(x: x, y: y, width: pathWidth, height: title.height)
+		titleField.frame = CGRect(
+			x: x + pathWidth - overlap, y: y, width: titleWidth, height: title.height)
+	}
+
 	override func setFrameSize(_ newSize: NSSize) {
 		super.setFrameSize(newSize)
 		needsLayout = true
 	}
 
 	override func draw(_ dirtyRect: NSRect) {
-		guard style == .bar else { return }
+		guard look.style == .bar else { return }
 		NSColor.windowBackgroundColor.setFill()
 		bounds.fill()
 		if isFocused {
@@ -285,15 +383,12 @@ final class RiftPaneHeaderView: RiftFlippedView, NSTextFieldDelegate {
 	// Clicks on the title count as clicks on the header (so the title drags the pane).
 	override func hitTest(_ point: NSPoint) -> NSView? {
 		let hit = super.hitTest(point)
-		return hit === titleField ? self : hit
+		return hit === titleField || hit === pathField ? self : hit
 	}
 
 	override func mouseDown(with event: NSEvent) { onMouseDown?(event) }
 	override var mouseDownCanMoveWindow: Bool { false }
-	override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
-		if let event, !(window?.isKeyWindow ?? false) { firstMouseTimestamp = event.timestamp }
-		return true
-	}
+	override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
 	override func updateTrackingAreas() {
 		super.updateTrackingAreas()

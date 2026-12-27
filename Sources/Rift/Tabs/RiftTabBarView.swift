@@ -25,7 +25,7 @@ protocol RiftPaneDropAccepting: NSView {
 ///   it a new tab there (`onPaneDrop`).
 /// - Closing a tab keeps the others' widths while the pointer stays over the bar.
 @MainActor
-public final class RiftTabBarView<ID: Hashable>: NSView, RiftPaneDropAccepting {
+public final class RiftTabBarView<ID: Hashable>: NSView, RiftPaneDropAccepting, NSDraggingSource {
 	// MARK: Content
 
 	public var tabs: [RiftTab<ID>] = [] {
@@ -60,7 +60,8 @@ public final class RiftTabBarView<ID: Hashable>: NSView, RiftPaneDropAccepting {
 	/// Whether clicking the selected tab, or picking it from the menu, edits its title.
 	public var allowsRenaming = true
 	/// Whether the empty part of the bar moves the window, and does what a titlebar does when
-	/// double-clicked. For a bar at the top of a window without a titlebar.
+	/// double-clicked. For a bar at the top of a window without a titlebar. One that is above a pane
+	/// (`RiftView.makePaneTopBar`) does what the pane's header does instead.
 	public var movesWindow = false
 	/// Whether to keep the room clear that a sidebar around the bar asks for.
 	public var followsSidebars = true {
@@ -103,9 +104,22 @@ public final class RiftTabBarView<ID: Hashable>: NSView, RiftPaneDropAccepting {
 	public var onRename: ((ID, String) -> Void)?
 	/// A tab dropped outside every window, at a screen point.
 	public var onTearOff: ((ID, CGPoint) -> Void)?
+	/// What a tab is when it is dragged out of the bar, to be dropped wherever items can be (see
+	/// `RiftItemDrag`). Without this, or if it is nil, tabs stay in the bar.
+	public var tabItem: ((ID) -> NSPasteboardWriting?)?
 	/// A dragged pane dropped between tabs: make it a new tab at the index. Return whether it was
 	/// taken (it is then removed from its layout).
 	public var onPaneDrop: ((AnyHashable, Int) -> Bool)?
+	/// Something dropped between tabs, to make a new tab of at the index. Returns whether it was
+	/// taken.
+	public var onItemDrop: ((NSPasteboard, Int) -> Bool)? {
+		didSet {
+			guard (onItemDrop == nil) != (oldValue == nil) else { return }
+			if onItemDrop == nil { unregisterDraggedTypes() } else { registerForDraggedTypes(itemTypes) }
+		}
+	}
+	/// What can be dropped there. Set this first.
+	public var itemTypes: [NSPasteboard.PasteboardType] = [.fileURL]
 	/// Makes the menu for a right-click on a tab, in place of the built-in one.
 	public var tabMenu: ((ID) -> NSMenu?)?
 
@@ -395,7 +409,7 @@ public final class RiftTabBarView<ID: Hashable>: NSView, RiftPaneDropAccepting {
 	private func makeItemView(_ id: ID) -> RiftTabItemView<ID> {
 		let view = RiftTabItemView<ID>(id: id)
 		view.bar = self
-		clipView.addSubview(view, positioned: .above, relativeTo: selectionSurface)
+		clipView.addSubview(view, positioned: .above, relativeTo: attachedSelection)
 		itemViews[id] = view
 		apply((theme.map { surfaces.themed($0) } ?? surfaces).looks(isDark: isDark), to: view)
 		return view
@@ -546,6 +560,11 @@ public final class RiftTabBarView<ID: Hashable>: NSView, RiftPaneDropAccepting {
 	}
 
 	public override func mouseDown(with event: NSEvent) {
+		// Above a pane, the empty part of the bar is as good as the pane's header.
+		if let pane = rift_paneBelow {
+			pane.header.onMouseDown?(event)
+			return
+		}
 		if movesWindow, let window {
 			if event.clickCount == 2 {
 				RiftHeadlessWindow.performTitlebarDoubleClick(on: window, event: event)
@@ -704,6 +723,43 @@ public final class RiftTabBarView<ID: Hashable>: NSView, RiftPaneDropAccepting {
 		}
 	}
 
+	/// How far from the bar a tab is let go of by it.
+	private static var tearDistance: CGFloat { 14 }
+
+	/// Turns the drag of a tab into one that can go anywhere in the app, once it has left the bar.
+	/// - Returns: Whether it has, and the tab gets no more of this drag.
+	func liftTab(_ id: ID, with event: NSEvent) -> Bool {
+		guard draggedTab == id, let view = itemViews[id], let item = tabItem?(id),
+			!bounds.insetBy(dx: -Self.tearDistance, dy: -Self.tearDistance)
+				.contains(convert(event.locationInWindow, from: nil))
+		else { return false }
+		endTabDrag(id, cancelled: true)
+		let dragged = NSDraggingItem(pasteboardWriter: item)
+		let pointer = convert(event.locationInWindow, from: nil)
+		dragged.setDraggingFrame(
+			CGRect(
+				x: pointer.x - view.bounds.width / 2, y: pointer.y - view.bounds.height / 2,
+				width: view.bounds.width, height: view.bounds.height),
+			contents: snapshot(of: view))
+		let session = beginDraggingSession(with: [dragged], event: event, source: self)
+		// It isn't anywhere to go back to that can be seen.
+		session.animatesToStartingPositionsOnCancelOrFail = false
+		return true
+	}
+
+	/// A tab as it is in the bar, on the surface of the selected one.
+	private func snapshot(of view: RiftTabItemView<ID>) -> NSImage {
+		let image = NSImage(size: view.bounds.size)
+		for part in [selectionView, view] {
+			guard let rep = part.bitmapImageRepForCachingDisplay(in: part.bounds) else { continue }
+			part.cacheDisplay(in: part.bounds, to: rep)
+			image.lockFocus()
+			rep.draw(in: NSRect(origin: .zero, size: view.bounds.size))
+			image.unlockFocus()
+		}
+		return image
+	}
+
 	private func contentWidth(_ layout: RiftTabBarLayout) -> CGFloat {
 		(layout.tabFrames.last?.maxX ?? 0) - (layout.tabFrames.first?.minX ?? 0)
 	}
@@ -740,7 +796,16 @@ public final class RiftTabBarView<ID: Hashable>: NSView, RiftPaneDropAccepting {
 	// MARK: Pane drops
 
 	func paneDragMoved(to point: CGPoint, pane: AnyHashable) -> Bool {
-		guard onPaneDrop != nil, bounds.contains(point), let resolved else {
+		guard onPaneDrop != nil else {
+			paneDragExited()
+			return false
+		}
+		return dragMoved(to: point)
+	}
+
+	/// Shows where a pane or an item would go.
+	private func dragMoved(to point: CGPoint) -> Bool {
+		guard bounds.contains(point), let resolved else {
 			paneDragExited()
 			return false
 		}
@@ -809,6 +874,47 @@ public final class RiftTabBarView<ID: Hashable>: NSView, RiftPaneDropAccepting {
 		return onPaneDrop?(pane, index) ?? false
 	}
 
+	// MARK: Item drops
+
+	public override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+		draggingUpdated(sender)
+	}
+
+	public override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
+		guard onItemDrop != nil, dragMoved(to: convert(sender.draggingLocation, from: nil)) else {
+			return []
+		}
+		return sender.draggingSourceOperationMask.contains(.copy) ? .copy : .move
+	}
+
+	public override func draggingExited(_ sender: (any NSDraggingInfo)?) { paneDragExited() }
+	public override func draggingEnded(_ sender: any NSDraggingInfo) { paneDragExited() }
+
+	public override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+		let index = min(paneDropIndex ?? tabs.count, tabs.count)
+		paneDragExited()
+		return onItemDrop?(sender.draggingPasteboard, index) ?? false
+	}
+
+	// MARK: Dragging tabs out
+
+	/// Tabs are of no use to other apps, or outside a window.
+	public func draggingSession(
+		_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext
+	) -> NSDragOperation {
+		context == .withinApplication ? [.move, .copy] : []
+	}
+
+	public func draggingSession(_ session: NSDraggingSession, willBeginAt screenPoint: NSPoint) {
+		RiftItemDrag.begin()
+	}
+
+	public func draggingSession(
+		_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation
+	) {
+		RiftItemDrag.end()
+	}
+
 	isolated deinit {
 		springLoadTimer?.invalidate()
 		movementLock?.release()
@@ -826,3 +932,5 @@ extension RiftTabBarView: RiftSidebarChromeObserving {
 }
 
 extension RiftTabBarView: RiftTabItemHost {}
+
+extension RiftTabBarView: RiftItemBar {}

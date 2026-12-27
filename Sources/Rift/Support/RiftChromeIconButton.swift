@@ -48,7 +48,11 @@ public final class RiftChromeIconButton: NSButton {
 		hoverLayer.zPosition = -1
 		layer?.addSublayer(hoverLayer)
 		updateImage()
+		NotificationCenter.default.addObserver(
+			self, selector: #selector(symbolsChanged), name: RiftSymbols.changed, object: nil)
 	}
+
+	@objc private func symbolsChanged() { updateImage() }
 
 	@available(*, unavailable)
 	public required init?(coder: NSCoder) { fatalError() }
@@ -88,10 +92,7 @@ public final class RiftChromeIconButton: NSButton {
 	}
 
 	private func updateImage() {
-		let configuration = NSImage.SymbolConfiguration(
-			pointSize: symbolPointSize, weight: .regular)
-		image = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?
-			.withSymbolConfiguration(configuration)
+		image = RiftSymbols.image(symbolName, pointSize: symbolPointSize)
 		updateAppearance()
 	}
 

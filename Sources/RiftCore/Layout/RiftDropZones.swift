@@ -35,10 +35,18 @@ extension RiftDropZone {
 		return distances.min { $0.1 < $1.1 }!.0
 	}
 
-	/// The highlight rectangle for this zone: the half of `frame` the pane will occupy, inset by `inset`.
-	public func indicatorRect(in frame: CGRect, inset: CGFloat = 4) -> CGRect {
-		let halfWidth = max(0, frame.width / 2 - inset)
-		let halfHeight = max(0, frame.height / 2 - inset)
+	/// The edge of `frame` that `point` is at, if it is no further than `band` from one.
+	public static func edge(at point: CGPoint, in frame: CGRect, band: CGFloat) -> RiftEdge? {
+		guard band > 0, frame.contains(point), !frame.insetBy(dx: band, dy: band).contains(point)
+		else { return nil }
+		return nearestEdge(to: point, in: frame)
+	}
+
+	/// The highlight rectangle for this zone: the part of `frame` the pane will occupy, inset by
+	/// `inset`. At an edge that is a half, or another `share`.
+	public func indicatorRect(in frame: CGRect, inset: CGFloat = 4, share: CGFloat = 0.5) -> CGRect {
+		let halfWidth = max(0, frame.width * share - inset)
+		let halfHeight = max(0, frame.height * share - inset)
 		let fullWidth = max(0, frame.width - inset * 2)
 		let fullHeight = max(0, frame.height - inset * 2)
 		switch self {
@@ -50,13 +58,14 @@ extension RiftDropZone {
 				x: frame.minX + inset, y: frame.minY + inset, width: halfWidth, height: fullHeight)
 		case .right:
 			return CGRect(
-				x: frame.midX, y: frame.minY + inset, width: halfWidth, height: fullHeight)
+				x: frame.maxX - frame.width * share, y: frame.minY + inset, width: halfWidth, height: fullHeight)
 		case .top:
 			return CGRect(
 				x: frame.minX + inset, y: frame.minY + inset, width: fullWidth, height: halfHeight)
 		case .bottom:
 			return CGRect(
-				x: frame.minX + inset, y: frame.midY, width: fullWidth, height: halfHeight)
+				x: frame.minX + inset, y: frame.maxY - frame.height * share, width: fullWidth,
+				height: halfHeight)
 		}
 	}
 }

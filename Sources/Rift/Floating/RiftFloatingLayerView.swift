@@ -39,11 +39,13 @@ final class RiftFloatingLayerView<PaneID: Hashable & Sendable>: NSView {
 		addSubview(clip)
 		content.groupIdentifier = host.groupIdentifier
 		content.paneTitle = host.paneTitle
+		content.panePath = host.panePath
 		content.makeDragPreview = host.makeDragPreview
 		content.paneActivity = host.paneActivity
 		content.paneActions = host.paneActions
 		content.paneMenu = host.paneMenu
 		content.onRenamePane = host.onRenamePane
+		content.paneRenamer = host.paneRenamer
 		clip.addSubview(content)
 		moveStrip.onDrag = { [weak self] phase, delta in
 			self?.host?.floatingMove(self, phase: phase, delta: delta)

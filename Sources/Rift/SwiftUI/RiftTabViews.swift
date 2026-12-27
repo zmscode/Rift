@@ -24,14 +24,28 @@ public struct RiftTabBar<ID: Hashable>: NSViewRepresentable {
 	private let surfaces: RiftTabSurfaces?
 	private let theme: RiftThemeSelection?
 	private let dragGroup: String
+	private let shape: RiftTabShape
+	private let followsSidebars: Bool
+	private let movesWindow: Bool
+	private let allowsRenaming: Bool
+	private let menu: ((ID) -> [RiftMenuItem])?
 	private let onNewTab: (() -> Void)?
 	private let onClose: ((ID) -> Void)?
 	private let onTearOff: ((ID, CGPoint) -> Void)?
 	private let onPaneDrop: ((AnyHashable, Int) -> Bool)?
+	private var itemDrop: ((NSPasteboard, Int) -> Bool)?
+	private var itemTypes: [NSPasteboard.PasteboardType] = [.fileURL]
+	private var tabItem: ((ID) -> NSPasteboardWriting?)?
 
 	/// - Parameters:
 	///   - leadingInset: room for the window buttons when the bar sits in the title bar.
-	///   - surfaces: how the tabs look; `nil` is `.modern(density)`.
+	///   - surfaces: how the tabs look; `nil` is `.modern(density)`, or `.attached` for tabs that are.
+	///   - shape: capsules, or tabs that stand on what is below the bar. Those are as tall as the
+	///     space the bar is offered.
+	///   - followsSidebars: whether to keep the room clear that a sidebar around the bar asks for.
+	///   - movesWindow: whether the empty part of the bar moves the window, as a titlebar would.
+	///   - allowsRenaming: whether clicking the selected tab edits its title.
+	///   - menu: the menu for a right-click on a tab, in place of the built-in one.
 	///   - dragGroup: panes dragged from Rift views with this `RiftView.groupIdentifier`
 	///     can be dropped on the bar (the default matches theirs).
 	///   - onNewTab: shows the new-tab button (and double-clicking the empty bar).
@@ -44,7 +58,9 @@ public struct RiftTabBar<ID: Hashable>: NSViewRepresentable {
 		density: RiftChromeDensity = .comfortable, fillsAvailableSpace: Bool = false,
 		leadingInset: CGFloat = 0, trailingInset: CGFloat = 0, surfaces: RiftTabSurfaces? = nil,
 		theme: RiftThemeSelection? = nil,
-		dragGroup: String = "rift.default", onClose: ((ID) -> Void)? = nil,
+		dragGroup: String = "rift.default", shape: RiftTabShape = .capsule,
+		followsSidebars: Bool = true, movesWindow: Bool = false, allowsRenaming: Bool = true,
+		menu: ((ID) -> [RiftMenuItem])? = nil, onClose: ((ID) -> Void)? = nil,
 		onTearOff: ((ID, CGPoint) -> Void)? = nil,
 		onPaneDrop: ((AnyHashable, Int) -> Bool)? = nil, onNewTab: (() -> Void)? = nil
 	) {
@@ -57,6 +73,11 @@ public struct RiftTabBar<ID: Hashable>: NSViewRepresentable {
 		self.surfaces = surfaces
 		self.theme = theme
 		self.dragGroup = dragGroup
+		self.shape = shape
+		self.followsSidebars = followsSidebars
+		self.movesWindow = movesWindow
+		self.allowsRenaming = allowsRenaming
+		self.menu = menu
 		self.onNewTab = onNewTab
 		self.onClose = onClose
 		self.onTearOff = onTearOff
@@ -83,6 +104,25 @@ public struct RiftTabBar<ID: Hashable>: NSViewRepresentable {
 	}
 
 	public func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+	/// Takes files dropped between tabs, to make a tab of at the index. Return whether they were
+	/// taken.
+	public func onItemDrop(
+		of types: [NSPasteboard.PasteboardType] = [.fileURL],
+		_ action: @escaping (NSPasteboard, Int) -> Bool
+	) -> Self {
+		var copy = self
+		copy.itemDrop = action
+		copy.itemTypes = types
+		return copy
+	}
+
+	/// Lets tabs be dragged out of the bar, as an item to drop on panes and other bars.
+	public func tabItem(_ item: @escaping (ID) -> NSPasteboardWriting?) -> Self {
+		var copy = self
+		copy.tabItem = item
+		return copy
+	}
 
 	public func makeNSView(context: Context) -> RiftTabBarView<ID> {
 		let coordinator = context.coordinator
@@ -116,7 +156,12 @@ public struct RiftTabBar<ID: Hashable>: NSViewRepresentable {
 		let coordinator = context.coordinator
 		coordinator.parent = self
 		view.density = density
-		view.surfaces = surfaces ?? .modern(density)
+		view.shape = shape
+		view.surfaces = surfaces ?? (shape == .capsule ? .modern(density) : .attached)
+		view.followsSidebars = followsSidebars
+		view.movesWindow = movesWindow
+		view.allowsRenaming = allowsRenaming
+		view.tabMenu = menu.map { _ in { RiftMenuItem.menu(coordinator.parent.menu?($0) ?? []) } }
 		view.fillsAvailableSpace = fillsAvailableSpace
 		view.leadingInset = leadingInset
 		view.trailingInset = trailingInset
@@ -127,6 +172,9 @@ public struct RiftTabBar<ID: Hashable>: NSViewRepresentable {
 		view.onTearOff = onTearOff.map { _ in { coordinator.parent.onTearOff?($0, $1) } }
 		view.onPaneDrop = onPaneDrop.map { _ in { coordinator.parent.onPaneDrop?($0, $1) ?? false }
 		}
+		view.itemTypes = itemTypes
+		view.tabItem = tabItem.map { _ in { coordinator.parent.tabItem?($0) } }
+		view.onItemDrop = itemDrop.map { _ in { coordinator.parent.itemDrop?($0, $1) ?? false } }
 		view.tabs = tabs
 		view.selectedTab = selection
 	}
@@ -134,9 +182,10 @@ public struct RiftTabBar<ID: Hashable>: NSViewRepresentable {
 	public func sizeThatFits(
 		_ proposal: ProposedViewSize, nsView: RiftTabBarView<ID>, context: Context
 	) -> CGSize? {
-		CGSize(
+		let height = RiftTabBarMath.buttonSize(density: density) + 4
+		return CGSize(
 			width: proposal.width ?? 400,
-			height: RiftTabBarMath.buttonSize(density: density) + 4)
+			height: shape == .capsule ? height : proposal.height ?? height)
 	}
 }
 

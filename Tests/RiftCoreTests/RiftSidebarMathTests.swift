@@ -13,6 +13,40 @@ import Testing
 		#expect(RiftSidebarMath.maximumWidth(containerWidth: 0) == 480)
 	}
 
+	@Test func ownLimitsAreKeptEvenWithoutRoom() {
+		func width(_ width: CGFloat, in container: CGFloat, content: CGFloat? = nil) -> CGFloat {
+			RiftSidebarMath.clampedWidth(
+				width, containerWidth: container, limits: 200...600, contentWidth: content)
+		}
+		#expect(width(100, in: 1200) == 200)
+		#expect(width(900, in: 1200) == 600)
+		#expect(width(900, in: 800) == 480)
+		#expect(width(900, in: 800, content: 400) == 400)
+		#expect(width(900, in: 300, content: 400) == 200)
+		#expect(width(900, in: 0) == 600)
+	}
+
+	@Test func farToggleGoesAsFarAsTheWindowButtons() {
+		func toggle(_ position: RiftSidebarPosition, visible: CGFloat) -> CGRect {
+			RiftSidebarMath.farToggleFrame(
+				position: position, visibleWidth: visible, containerWidth: 1000,
+				windowButtonRoom: 80, size: 28, margin: 6, rowHeight: 38)
+		}
+		func room(_ position: RiftSidebarPosition, visible: CGFloat) -> CGFloat {
+			RiftSidebarMath.roomForFarToggle(
+				toggle(position, visible: visible), position: position, visibleWidth: visible,
+				containerWidth: 1000, margin: 6)
+		}
+		#expect(toggle(.left, visible: 240) == CGRect(x: 206, y: 5, width: 28, height: 28))
+		#expect(toggle(.left, visible: 0).minX == 80)
+		#expect(toggle(.right, visible: 0).minX == 966)
+		// An open sidebar has its toggle to itself. Over a folded one, the content makes room.
+		#expect(room(.left, visible: 240) == 0)
+		#expect(room(.left, visible: 0) == 114)
+		#expect(room(.right, visible: 240) == 0)
+		#expect(room(.right, visible: 0) == 40)
+	}
+
 	@Test func leftSidebarReservesRoomAsItFolds() {
 		func room(
 			_ p: CGFloat, fullScreen: Bool = false, density: RiftChromeDensity = .comfortable,

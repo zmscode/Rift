@@ -23,6 +23,21 @@ final class RiftPaneContainerView: RiftFlippedView {
 		addSubview(view, positioned: .below, relativeTo: contentClip)
 	}
 
+	/// The app's own view above the header.
+	var topBar: NSView? {
+		didSet {
+			oldValue?.removeFromSuperview()
+			guard let topBar else { return }
+			topBar.translatesAutoresizingMaskIntoConstraints = true
+			topBar.autoresizingMask = [.width]
+			addSubview(topBar, positioned: .above, relativeTo: strip)
+			layoutParts()
+		}
+	}
+	/// Whether the pane is along the top of a window without a titlebar.
+	var touchesWindowTop = false
+	var topBarHeight: CGFloat = 0 { didSet { if topBarHeight != oldValue { layoutParts() } } }
+
 	var headerHeight: CGFloat = 24 { didSet { layoutParts() } }
 	/// Space kept above the content when there is no header bar.
 	var headerlessTopInset: CGFloat = 0 { didSet { layoutParts() } }
@@ -106,9 +121,11 @@ final class RiftPaneContainerView: RiftFlippedView {
 	var pinnedPaneSize: CGSize? { containerPinnedSize ?? motionPinnedSize }
 
 	private func layoutParts() {
-		let h =
-			showsHeader ? min(headerHeight, bounds.height) : min(headerlessTopInset, bounds.height)
-		header.frame = CGRect(x: 0, y: 0, width: bounds.width, height: h)
+		let top = topBar == nil ? 0 : min(topBarHeight, bounds.height)
+		topBar?.isHidden = top == 0
+		topBar?.frame = CGRect(x: 0, y: 0, width: bounds.width, height: top)
+		let h = min(top + (showsHeader ? headerHeight : headerlessTopInset), bounds.height)
+		header.frame = CGRect(x: 0, y: top, width: bounds.width, height: h - top)
 		contentClip.frame = CGRect(
 			x: 0, y: h, width: bounds.width, height: max(0, bounds.height - h))
 		contentClip.layer?.masksToBounds = pinnedPaneSize != nil
@@ -122,7 +139,7 @@ final class RiftPaneContainerView: RiftFlippedView {
 		}
 		// Without a header bar the strip floats over the top of the content.
 		strip.frame = CGRect(
-			x: 0, y: 0, width: bounds.width, height: min(headerHeight, bounds.height))
+			x: 0, y: top, width: bounds.width, height: min(headerHeight, bounds.height - top))
 		border.frame = bounds
 	}
 
@@ -135,4 +152,18 @@ final class RiftPaneContainerView: RiftFlippedView {
 	override func isAccessibilityElement() -> Bool { true }
 	override func accessibilityRole() -> NSAccessibility.Role? { .group }
 	override func accessibilityLabel() -> String? { header.title }
+}
+
+extension NSView {
+	/// The pane that has this in the app's own view above its header (`RiftView.makePaneTopBar`).
+	var rift_paneBelow: RiftPaneContainerView? {
+		var view = superview
+		while let next = view {
+			if let pane = next as? RiftPaneContainerView {
+				return pane.topBar.map(isDescendant(of:)) == true ? pane : nil
+			}
+			view = next.superview
+		}
+		return nil
+	}
 }
